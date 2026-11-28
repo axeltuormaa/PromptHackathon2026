@@ -4,11 +4,19 @@
     python3 game/server.py            # http://localhost:8000
     python3 game/server.py 8080       # another port
 
-Serves the static game files and, when ANTHROPIC_API_KEY is set in the environment, proxies "Live AI" agent
-calls to the Anthropic Messages API, ONE AGENT PER CALL. The key is read from the environment only: it is never
-sent to the browser or written to disk. Set ANTHROPIC_BASE_URL to point at another endpoint (used by the tests).
+Serves the static game files and proxies "Live AI" agent calls to Claude through the Claude Code CLI
+(`claude -p`), ONE AGENT PER CALL. The calls use the Claude subscription (Pro/Max) that `claude` is logged in
+with: no API key is used. ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN and ANTHROPIC_BASE_URL are removed from the
+CLI's environment so usage can never be billed to an API account.
+
+    CLAUDE_MODEL=sonnet   model alias or id passed to `claude --model` (default: sonnet; also haiku, opus)
+    CLAUDE_BIN=...        path to the claude executable (default: `claude` on PATH)
+    CLAUDE_CODE_OAUTH_TOKEN  optional: a token from `claude setup-token` (e.g. on a server without a login)
+    LIVE_AI=0             turn Live AI off (the Docker image starts with it off)
+    HOST, PORT            where to listen (default 127.0.0.1:8000; the Docker image uses 0.0.0.0 and $PORT)
 
 Endpoints
+  GET  /health       -> {"ok": true} (health check for hosting, e.g. Maritime)
   GET  /api/status   -> {"ai": true|false, "model": "..."}
   POST /api/agent    -> one agent's action as JSON (or {"error": "..."} with status 502)
                         body = the context built by js/core/agents.js agentContext(): the agent's own private
@@ -22,18 +30,23 @@ on any error it falls back to the rule-based behaviour.
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 import threading
-import urllib.error
-import urllib.request
+import time
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CACHE_DIR = os.path.join(HERE, "cache")
-API_URL = os.environ.get("ANTHROPIC_BASE_URL", "https://api.anthropic.com").rstrip("/") + "/v1/messages"
-MODEL = "claude-opus-5-5"
-TIMEOUT_S = 60
+CLAUDE_BIN = os.environ.get("CLAUDE_BIN") or shutil.which("claude")
+LIVE_AI = bool(CLAUDE_BIN) and os.environ.get("LIVE_AI", "1") != "0"
+AGENT_MODEL = os.environ.get("CLAUDE_MODEL", "sonnet")
+MODEL = "Claude Code (subscription) · " + AGENT_MODEL
+TIMEOUT_S = 65  # the browser gives up after 70 s
+WORK_DIR = os.path.join(tempfile.gettempdir(), "vireon-agent")  # empty folder: no project CLAUDE.md or files to read
 MAX_BODY = 400_000
 _cache_lock = threading.Lock()
 
@@ -68,33 +81,53 @@ def build_prompt(ctx):
     return "It is your turn. Input JSON:\n" + json.dumps(ctx, ensure_ascii=False)
 
 
+JSON_RULE = ("Reply with ONLY one JSON object (no prose, no code fences) that matches this JSON Schema: "
+             + json.dumps(ACTION_SCHEMA))
+
+
+def _clean_env():
+    env = dict(os.environ)
+    for k in list(env):
+        if k.startswith("ANTHROPIC_"):  # never fall back to API billing
+            del env[k]
+    return env
+
+
+def _parse_json(text):
+    text = (text or "").strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", text)
+    a, b = text.find("{"), text.rfind("}")
+    if a < 0 or b <= a:
+        raise RuntimeError("No JSON in the reply")
+    return json.loads(text[a:b + 1])
+
+
 def call_claude(ctx):
-    key = os.environ.get("ANTHROPIC_API_KEY")
-    if not key:
-        raise RuntimeError("ANTHROPIC_API_KEY is not set")
-    body = {
-        "model": MODEL,
-        "max_tokens": 4000,
-        "system": SYSTEM,
-        "output_config": {"effort": "low", "format": {"type": "json_schema", "schema": ACTION_SCHEMA}},
-        "fallbacks": "default",  # on a policy refusal, the API retries on a fallback model in the same call
-        "messages": [{"role": "user", "content": build_prompt(ctx)}],
-    }
-    req = urllib.request.Request(API_URL, data=json.dumps(body).encode("utf-8"), method="POST", headers={
-        "content-type": "application/json", "x-api-key": key, "anthropic-version": "2026-10-21",
-        "anthropic-beta": "server-side-fallback-2026-07-01"})
+    if not LIVE_AI:
+        raise RuntimeError("Live AI is off on this server")
+    os.makedirs(WORK_DIR, exist_ok=True)
+    cmd = [CLAUDE_BIN, "-p", "--output-format", "json", "--model", AGENT_MODEL,
+           "--system-prompt", SYSTEM + " " + JSON_RULE, "--strict-mcp-config",
+           "--no-session-persistence", "--tools", ""]
+    t0 = time.time()
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT_S) as r:
-            msg = json.loads(r.read().decode("utf-8"))
-    except urllib.error.HTTPError as e:
-        detail = e.read().decode("utf-8", "replace")[:300]
-        raise RuntimeError("Anthropic API returned %s: %s" % (e.code, detail))
-    if msg.get("stop_reason") == "refusal":
-        raise RuntimeError("The model declined this request")
-    if msg.get("stop_reason") == "max_tokens":
-        raise RuntimeError("Reply was cut off")
-    text = "".join(b.get("text", "") for b in msg.get("content", []) if b.get("type") == "text")
-    return json.loads(text)
+        proc = subprocess.run(cmd, input=build_prompt(ctx), capture_output=True, text=True,
+                              timeout=TIMEOUT_S, cwd=WORK_DIR, env=_clean_env())
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("Claude did not answer within %d s" % TIMEOUT_S)
+    sys.stderr.write("agent %s: claude -p took %.1f s\n" % (ctx.get("agent", {}).get("id", "?") if isinstance(ctx.get("agent"), dict) else "?", time.time() - t0))
+    try:
+        out = json.loads(proc.stdout)
+    except ValueError:
+        raise RuntimeError("claude -p failed: " + (proc.stderr or proc.stdout or "no output").strip()[:300])
+    if isinstance(out, list):  # some versions print a list of messages; the last one is the result
+        out = next((m for m in reversed(out) if isinstance(m, dict) and m.get("type") == "result"), {})
+    if out.get("is_error") or proc.returncode != 0:
+        raise RuntimeError("claude -p: " + str(out.get("result") or out.get("subtype") or proc.stderr)[:300])
+    if isinstance(out.get("structured_output"), dict):
+        return out["structured_output"]
+    return _parse_json(out.get("result"))
 
 
 # ------------------------------------------------------------------ cache of live runs (replayed offline)
@@ -144,11 +177,15 @@ class Handler(SimpleHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
+        if self.path == "/health" or self.path.startswith("/health?"):
+            return self._json(200, {"ok": True})
         if self.path.startswith("/api/status"):
-            return self._json(200, {"ai": bool(os.environ.get("ANTHROPIC_API_KEY")), "model": MODEL})
+            return self._json(200, {"ai": LIVE_AI, "model": MODEL})
         return super().do_GET()
 
     def do_POST(self):
+        if self.path.startswith("/api/agent") and not LIVE_AI:
+            return self._json(503, {"error": "Live AI is off on this server"})
         if not (self.path.startswith("/api/agent") or self.path.startswith("/api/cache")):
             return self._json(404, {"error": "not found"})
         n = int(self.headers.get("Content-Length") or 0)
@@ -164,11 +201,23 @@ class Handler(SimpleHTTPRequestHandler):
 
 
 def main():
-    port = int(sys.argv[1]) if len(sys.argv) > 1 else 8000
+    port = int(sys.argv[1]) if len(sys.argv) > 1 else int(os.environ.get("PORT") or 8000)
+    host = os.environ.get("HOST", "127.0.0.1")
     handler = partial(Handler, directory=HERE)
-    httpd = ThreadingHTTPServer(("127.0.0.1", port), handler)
-    ai = "on (key found in ANTHROPIC_API_KEY)" if os.environ.get("ANTHROPIC_API_KEY") else "off (set ANTHROPIC_API_KEY to enable)"
-    print("Serving %s at http://localhost:%d  ·  Live AI: %s" % (HERE, port, ai))
+    httpd = ThreadingHTTPServer((host, port), handler)
+    # Maritime: the public web URL goes to the exposed port (--port), health checks to $PORT. Serve both.
+    exposed = int(os.environ.get("__MARITIME_EXPOSED_PORT") or 0)
+    if exposed and exposed != port:
+        web = ThreadingHTTPServer((host, exposed), handler)
+        threading.Thread(target=web.serve_forever, daemon=True).start()
+        print("Also serving on http://%s:%d (public web port)" % (host, exposed), flush=True)
+    if LIVE_AI:
+        ai = "on: %s via %s (your Claude subscription, no API key)" % (AGENT_MODEL, CLAUDE_BIN)
+    elif CLAUDE_BIN:
+        ai = "off (LIVE_AI=0)"
+    else:
+        ai = "off (claude command not found: install Claude Code and log in)"
+    print("Serving %s at http://%s:%d  ·  Live AI: %s" % (HERE, host, port, ai), flush=True)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

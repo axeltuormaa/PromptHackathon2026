@@ -59,6 +59,8 @@ def first_number(text):
 
 # ---------------------------------------------------------------- company
 G = "Company and proposal"
+add("case.today", "Today in the case", CASE_TODAY.isoformat(), "date", "README.md",
+    "vireon-data/README.md: \"Today in the case is 2026-11-23.\"", G)
 profile = {r["item"]: r["value"] for r in read("company_profile.csv")}
 add("co.revenue", "Group revenue", profile["Revenue"], "", "company_profile.csv", group=G)
 commission_pct = first_number(re.search(r"(\d+)% distributor commission",
@@ -110,6 +112,15 @@ for iid, r in instruments.items():
         "instruments.csv",
         "Revisit when: %s. Holding: %s; weakened: %s; not holding: %s. Cadence: %s." % (
             r["revisit_when"], r["holding"], r["weakened"], r["not_holding"], r["cadence"]), G)
+    facts[-1]["row"] = dict(r)
+    # The instrument's own bands: where "holding" ends (weakened starts) and where "not holding" starts.
+    worsens = "below" if r["not_holding"].strip().lower().startswith("below") else "above"
+    add("inst.%s.weakened" % iid, "Instrument band, weakened from: " + r["question"], first_number(r["holding"]), r["unit"],
+        "instruments.csv", "Holding: %s; weakened: %s." % (r["holding"], r["weakened"]), G)
+    facts[-1]["worsens"] = worsens
+    add("inst.%s.not_holding" % iid, "Instrument band, not holding from: " + r["question"], first_number(r["not_holding"]), r["unit"],
+        "instruments.csv", "Not holding: %s." % r["not_holding"], G)
+    facts[-1]["worsens"] = worsens
 readings = read("instrument_readings.csv")
 latest_reading = {}
 for r in readings:
@@ -442,6 +453,9 @@ add("rev.sea_12m", "Southeast Asia net revenue, last 12 months", sea_rev / 1e6, 
 add("rev.us_12m", "US net revenue, last 12 months", us_rev / 1e6, "EUR M", "revenue_margin_monthly.csv", group=G)
 add("rev.us_equipment_12m", "US equipment net revenue, last 12 months", us_eq / 1e6, "EUR M",
     "revenue_margin_monthly.csv", group=G)
+us_sep = rsum(lambda r: r["market"] == "United States" and r["product_line"] == "Separators")
+add("rev.us_separators_12m", "US separator net revenue, last 12 months", us_sep / 1e6, "EUR M",
+    "revenue_margin_monthly.csv", "One point of US separator margin is worth about 1%% of this a year (%s to %s)." % (months12[0], months12[-1]), G)
 add("rev.us_share_pct", "US share of group revenue, last 12 months", us_rev / grp * 100, "%",
     "revenue_margin_monthly.csv", "The executive LTI needs the Americas at 25% of group revenue by end of 2028.", G)
 
@@ -496,6 +510,10 @@ recent = [x for x in deals if x["closed_on"] >= "2025-11-24"]
 won12 = sum(1 for x in recent if x["outcome"] == "won")
 add("pipe.win_rate_12m", "US win rate, last 12 months (won / closed deals)", round(100.0 * won12 / len(recent), 1), "%",
     "us_pipeline_deals.csv", "%d of %d closed deals since 2025-11-24." % (won12, len(recent)), G)
+add("pipe.closed_12m", "US closed deals, last 12 months", len(recent), "deals", "us_pipeline_deals.csv",
+    "Won and lost since 2025-11-24.", G)
+add("pipe.avg_deal_12m", "Average US deal (list value), last 12 months", sum(num(x["value_eur_list"]) for x in recent) / len(recent),
+    "EUR", "us_pipeline_deals.csv", "One win-rate point = 1% of the closed deals at this average value.", G)
 
 
 def half(s):

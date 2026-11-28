@@ -3,6 +3,15 @@
  "case_date": "2026-11-23",
  "facts": [
   {
+   "id": "case.today",
+   "label": "Today in the case",
+   "value": "2026-11-23",
+   "unit": "date",
+   "source_file": "README.md",
+   "note": "vireon-data/README.md: \"Today in the case is 2026-11-23.\"",
+   "group": "Company and proposal"
+  },
+  {
    "id": "co.revenue",
    "label": "Group revenue",
    "value": "About EUR 520 million a year",
@@ -243,7 +252,41 @@
    "unit": "percent",
    "source_file": "instruments.csv",
    "note": "Revisit when: Tariff reaches 10%. Holding: below 10; weakened: 10 to 15; not holding: 15 or more. Cadence: every 31 days.",
-   "group": "Decisions, assumptions, tripwires"
+   "group": "Decisions, assumptions, tripwires",
+   "row": {
+    "instrument_id": "tariff-rate",
+    "assumption_id": "us-tariff",
+    "question": "What tariff does the US charge on EU process equipment?",
+    "look_at": "The US trade bulletin",
+    "unit": "percent",
+    "cadence": "every 31 days",
+    "holding": "below 10",
+    "weakened": "10 to 15",
+    "not_holding": "15 or more",
+    "revisit_when": "Tariff reaches 10%",
+    "data_file": "tariff_schedule.csv",
+    "source": "demo-env"
+   }
+  },
+  {
+   "id": "inst.tariff-rate.weakened",
+   "label": "Instrument band, weakened from: What tariff does the US charge on EU process equipment?",
+   "value": 10.0,
+   "unit": "percent",
+   "source_file": "instruments.csv",
+   "note": "Holding: below 10; weakened: 10 to 15.",
+   "group": "Decisions, assumptions, tripwires",
+   "worsens": "above"
+  },
+  {
+   "id": "inst.tariff-rate.not_holding",
+   "label": "Instrument band, not holding from: What tariff does the US charge on EU process equipment?",
+   "value": 15.0,
+   "unit": "percent",
+   "source_file": "instruments.csv",
+   "note": "Not holding: 15 or more.",
+   "group": "Decisions, assumptions, tripwires",
+   "worsens": "above"
   },
   {
    "id": "inst.brno-assembly-hours",
@@ -252,7 +295,41 @@
    "unit": "hours per week",
    "source_file": "instruments.csv",
    "note": "Revisit when: Below 400 hours a week. Holding: 400 or more; weakened: 300 to 400; not holding: below 300. Cadence: every 31 days.",
-   "group": "Decisions, assumptions, tripwires"
+   "group": "Decisions, assumptions, tripwires",
+   "row": {
+    "instrument_id": "brno-assembly-hours",
+    "assumption_id": "brno-hours",
+    "question": "How many assembly hours a week does the Brno plant give to US orders?",
+    "look_at": "The Brno weekly staffing plan",
+    "unit": "hours per week",
+    "cadence": "every 31 days",
+    "holding": "400 or more",
+    "weakened": "300 to 400",
+    "not_holding": "below 300",
+    "revisit_when": "Below 400 hours a week",
+    "data_file": "brno_assembly_hours_weekly.csv",
+    "source": "demo-env"
+   }
+  },
+  {
+   "id": "inst.brno-assembly-hours.weakened",
+   "label": "Instrument band, weakened from: How many assembly hours a week does the Brno plant give to US orders?",
+   "value": 400.0,
+   "unit": "hours per week",
+   "source_file": "instruments.csv",
+   "note": "Holding: 400 or more; weakened: 300 to 400.",
+   "group": "Decisions, assumptions, tripwires",
+   "worsens": "below"
+  },
+  {
+   "id": "inst.brno-assembly-hours.not_holding",
+   "label": "Instrument band, not holding from: How many assembly hours a week does the Brno plant give to US orders?",
+   "value": 300.0,
+   "unit": "hours per week",
+   "source_file": "instruments.csv",
+   "note": "Not holding: below 300.",
+   "group": "Decisions, assumptions, tripwires",
+   "worsens": "below"
   },
   {
    "id": "inst.renewals",
@@ -261,7 +338,41 @@
    "unit": "percent",
    "source_file": "instruments.csv",
    "note": "Revisit when: Fewer than 90% renew. Holding: 90 or more; weakened: 80 to 90; not holding: below 80. Cadence: every 31 days.",
-   "group": "Decisions, assumptions, tripwires"
+   "group": "Decisions, assumptions, tripwires",
+   "row": {
+    "instrument_id": "renewals",
+    "assumption_id": "renewal-rate",
+    "question": "What share of US lifecycle service contracts renewed at list price?",
+    "look_at": "The quarterly service renewal report",
+    "unit": "percent",
+    "cadence": "every 31 days",
+    "holding": "90 or more",
+    "weakened": "80 to 90",
+    "not_holding": "below 80",
+    "revisit_when": "Fewer than 90% renew",
+    "data_file": "us_service_renewals_quarterly.csv",
+    "source": "demo-env"
+   }
+  },
+  {
+   "id": "inst.renewals.weakened",
+   "label": "Instrument band, weakened from: What share of US lifecycle service contracts renewed at list price?",
+   "value": 90.0,
+   "unit": "percent",
+   "source_file": "instruments.csv",
+   "note": "Holding: 90 or more; weakened: 80 to 90.",
+   "group": "Decisions, assumptions, tripwires",
+   "worsens": "below"
+  },
+  {
+   "id": "inst.renewals.not_holding",
+   "label": "Instrument band, not holding from: What share of US lifecycle service contracts renewed at list price?",
+   "value": 80.0,
+   "unit": "percent",
+   "source_file": "instruments.csv",
+   "note": "Not holding: below 80.",
+   "group": "Decisions, assumptions, tripwires",
+   "worsens": "below"
   },
   {
    "id": "inst.us-duty-rate",
@@ -270,7 +381,41 @@
    "unit": "percent of customs value",
    "source_file": "instruments.csv",
    "note": "Revisit when: Below 5% (proposal). Holding: 12 or more; weakened: 6 to 12; not holding: below 6. Cadence: monthly.",
-   "group": "Decisions, assumptions, tripwires"
+   "group": "Decisions, assumptions, tripwires",
+   "row": {
+    "instrument_id": "us-duty-rate",
+    "assumption_id": "us-tariffs-stay-high",
+    "question": "Effective US duty rate on EU dosing-pump imports",
+    "look_at": "USITC import data, public",
+    "unit": "percent of customs value",
+    "cadence": "monthly",
+    "holding": "12 or more",
+    "weakened": "6 to 12",
+    "not_holding": "below 6",
+    "revisit_when": "Below 5% (proposal)",
+    "data_file": "us_duty_rate_eu_dosing_pumps_monthly.csv",
+    "source": "demo-env"
+   }
+  },
+  {
+   "id": "inst.us-duty-rate.weakened",
+   "label": "Instrument band, weakened from: Effective US duty rate on EU dosing-pump imports",
+   "value": 12.0,
+   "unit": "percent of customs value",
+   "source_file": "instruments.csv",
+   "note": "Holding: 12 or more; weakened: 6 to 12.",
+   "group": "Decisions, assumptions, tripwires",
+   "worsens": "below"
+  },
+  {
+   "id": "inst.us-duty-rate.not_holding",
+   "label": "Instrument band, not holding from: Effective US duty rate on EU dosing-pump imports",
+   "value": 6.0,
+   "unit": "percent of customs value",
+   "source_file": "instruments.csv",
+   "note": "Not holding: below 6.",
+   "group": "Decisions, assumptions, tripwires",
+   "worsens": "below"
   },
   {
    "id": "inst.tariffs-end-probability",
@@ -279,7 +424,41 @@
    "unit": "percent probability",
    "source_file": "instruments.csv",
    "note": "Revisit when: Above 70% (proposal). Holding: below 40; weakened: 40 to 70; not holding: 70 or more. Cadence: daily.",
-   "group": "Decisions, assumptions, tripwires"
+   "group": "Decisions, assumptions, tripwires",
+   "row": {
+    "instrument_id": "tariffs-end-probability",
+    "assumption_id": "us-tariffs-stay-high",
+    "question": "Probability that US tariffs on EU goods end within 12 months",
+    "look_at": "Prediction market price, public",
+    "unit": "percent probability",
+    "cadence": "daily",
+    "holding": "below 40",
+    "weakened": "40 to 70",
+    "not_holding": "70 or more",
+    "revisit_when": "Above 70% (proposal)",
+    "data_file": "us_tariffs_end_probability_daily.csv",
+    "source": "demo-env"
+   }
+  },
+  {
+   "id": "inst.tariffs-end-probability.weakened",
+   "label": "Instrument band, weakened from: Probability that US tariffs on EU goods end within 12 months",
+   "value": 40.0,
+   "unit": "percent probability",
+   "source_file": "instruments.csv",
+   "note": "Holding: below 40; weakened: 40 to 70.",
+   "group": "Decisions, assumptions, tripwires",
+   "worsens": "above"
+  },
+  {
+   "id": "inst.tariffs-end-probability.not_holding",
+   "label": "Instrument band, not holding from: Probability that US tariffs on EU goods end within 12 months",
+   "value": 70.0,
+   "unit": "percent probability",
+   "source_file": "instruments.csv",
+   "note": "Not holding: 70 or more.",
+   "group": "Decisions, assumptions, tripwires",
+   "worsens": "above"
   },
   {
    "id": "inst.lost-on-price",
@@ -288,7 +467,41 @@
    "unit": "percent of lost deals",
    "source_file": "instruments.csv",
    "note": "Revisit when: Below 20% (proposal). Holding: 35 or more; weakened: 25 to 35; not holding: below 25. Cadence: monthly.",
-   "group": "Decisions, assumptions, tripwires"
+   "group": "Decisions, assumptions, tripwires",
+   "row": {
+    "instrument_id": "lost-on-price",
+    "assumption_id": "us-tariffs-stay-high",
+    "question": "Share of lost US deals with price as the loss reason",
+    "look_at": "Joint pipeline with Harbor Ridge, internal",
+    "unit": "percent of lost deals",
+    "cadence": "monthly",
+    "holding": "35 or more",
+    "weakened": "25 to 35",
+    "not_holding": "below 25",
+    "revisit_when": "Below 20% (proposal)",
+    "data_file": "us_lost_deals_price_share_monthly.csv",
+    "source": "demo-env"
+   }
+  },
+  {
+   "id": "inst.lost-on-price.weakened",
+   "label": "Instrument band, weakened from: Share of lost US deals with price as the loss reason",
+   "value": 35.0,
+   "unit": "percent of lost deals",
+   "source_file": "instruments.csv",
+   "note": "Holding: 35 or more; weakened: 25 to 35.",
+   "group": "Decisions, assumptions, tripwires",
+   "worsens": "below"
+  },
+  {
+   "id": "inst.lost-on-price.not_holding",
+   "label": "Instrument band, not holding from: Share of lost US deals with price as the loss reason",
+   "value": 25.0,
+   "unit": "percent of lost deals",
+   "source_file": "instruments.csv",
+   "note": "Not holding: below 25.",
+   "group": "Decisions, assumptions, tripwires",
+   "worsens": "below"
   },
   {
    "id": "read.renewals",
@@ -1373,6 +1586,15 @@
    "group": "Revenue"
   },
   {
+   "id": "rev.us_separators_12m",
+   "label": "US separator net revenue, last 12 months",
+   "value": 13.6952,
+   "unit": "EUR M",
+   "source_file": "revenue_margin_monthly.csv",
+   "note": "One point of US separator margin is worth about 1% of this a year (2025-12 to 2026-11).",
+   "group": "Revenue"
+  },
+  {
    "id": "rev.us_share_pct",
    "label": "US share of group revenue, last 12 months",
    "value": 14.4129,
@@ -1550,6 +1772,24 @@
    "unit": "%",
    "source_file": "us_pipeline_deals.csv",
    "note": "88 of 217 closed deals since 2025-11-24.",
+   "group": "Pipeline and competitors"
+  },
+  {
+   "id": "pipe.closed_12m",
+   "label": "US closed deals, last 12 months",
+   "value": 217,
+   "unit": "deals",
+   "source_file": "us_pipeline_deals.csv",
+   "note": "Won and lost since 2025-11-24.",
+   "group": "Pipeline and competitors"
+  },
+  {
+   "id": "pipe.avg_deal_12m",
+   "label": "Average US deal (list value), last 12 months",
+   "value": 181672.8111,
+   "unit": "EUR",
+   "source_file": "us_pipeline_deals.csv",
+   "note": "One win-rate point = 1% of the closed deals at this average value.",
    "group": "Pipeline and competitors"
   },
   {

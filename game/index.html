@@ -43,13 +43,14 @@
           <div class="panelhead"><h2 id="decTitle">Your decision</h2><span class="sub" id="turnSub"></span></div>
           <div id="decContext" class="dec-context"></div>
           <div id="optList" class="optlist"></div>
+          <div id="predict"></div>
           <div class="commitbar">
             <span id="selInfo" class="selinfo" aria-live="polite"></span>
             <button id="commitBtn" class="primary" type="button" disabled>Decide</button>
           </div>
         </section>
         <section class="panel situationpanel" aria-label="What changed">
-          <div class="panelhead"><h2>What changed</h2><span class="sub" id="sitSub"></span></div>
+          <div class="panelhead"><h2 id="sitTitle">What changed</h2><span class="sub" id="sitSub"></span></div>
           <div id="situation" class="situation muted">After the agents act, a short summary of what changed appears here.</div>
           <div id="event" class="event muted"></div>
           <div id="signals"></div>
@@ -58,7 +59,7 @@
       </div>
       <div class="bottom">
         <section class="panel timelinepanel" aria-label="Timeline">
-          <div class="panelhead"><h2>Rounds so far</h2></div>
+          <div class="panelhead"><h2>Rounds so far</h2><span class="sub">Click a quarter to look back</span></div>
           <ol id="timeline" class="timeline"></ol>
         </section>
       </div>

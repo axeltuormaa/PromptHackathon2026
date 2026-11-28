@@ -4,6 +4,7 @@ Called by build_facts.py. Every number in the scenario is either a fact value or
 facts with the game rules in RULES below (documented, and shipped inside the scenario as "rules").
 The generic engine (js/core/engine.js) then only adds, sets and compares numbers.
 """
+import re
 from datetime import date
 
 # Game rules: modelling choices, not data. Shipped in the scenario so the UI can show them.
@@ -25,6 +26,7 @@ RULES = {
     "DEAL_PROB_ANNOUNCED": (62, "Prediction market after the deal is announced (ratification pending)"),
     "DEAL_PROB_Q3": (66, "Prediction market at end of Q3 (still pending)"),
     "DEAL_EFFECTIVE": ("2027-08-01", "Duty returns to the pre-November separator rate from this date"),
+    "OFFCYCLE_FRICTION": (15, "Alignment points lost for one quarter when pay is rewritten outside the December review (the plan changes only at the start of a fiscal year)"),
     "SALES_PIVOT_PENALTY": (15, "Alignment lost when sales chases the reopening US while pay still points there"),
     "SEA_SPEND_MOMENTUM": (12, "SEA traction points added by putting the whole budget behind Southeast Asia (half the budget = half the points)"),
     "US_SPEND_WINRATE": (3, "US win-rate points added by putting the whole budget behind the US (half the budget = half the points)"),
@@ -167,10 +169,11 @@ def build(facts):
     SUR = {"flag": "pricing", "is": "surcharge"}
     HOLDP = {"flag": "pricing", "is": "hold"}
     PPG = {"played": "pp_grant"}
-    INC = {"played": "incentives"}
+    INC = ANY({"played": "incentives"}, {"played": "budget_sea_pay"})  # pay rewritten, later or in the December review
     FIX = {"played": "brno_fix"}
     ASM = {"played": "us_assembly"}
     DEAL = {"flag": "deal"}
+    NODEAL = {"flag": "world", "is": "nodeal"}  # the alternative world the board summary also tests
     REN_DISC = {"flag": "renewals", "is": "discount"}
     PARTNER_LIVE = ALL({"played": "us_assembly"}, NOT({"playedNow": "us_assembly"}))
     BRNO_SHORT = {"meter": "brno", "below": F["brno.threshold"]}
@@ -245,6 +248,7 @@ def build(facts):
         {"id": "alignment", "name": "Team alignment", "icon": "people", "role": "people", "unit": "/100", "decimals": 0,
          "start": 50, "min": 0, "max": 100, "red": R["ALIGN_RED"], "amber": R["ALIGN_AMBER"], "good": 100, "higherIsBetter": True,
          "explanation": "How well the 2027 incentive plan pays people for the chosen strategy. 50 until the budget is chosen.",
+         "hint": "Does 2027 pay back the plan? 50 = neutral",
          "why": "People follow their pay. A plan nobody is paid to execute stalls.",
          "formula": "round(50 + 50 × average component score) over 6 incentive-plan rows (+1 pays for it, 0 neutral, −1 pulls elsewhere). SEA %d, split %d, US %d; after a rewrite %d / %d / %d." % (
              align("sea", False), align("split", False), align("us", False), align("sea", True), align("split", True), align("us", True)),
@@ -258,14 +262,20 @@ def build(facts):
         {"id": "sea", "name": "SEA traction", "icon": "trend", "role": "growth", "unit": "/100", "decimals": 0,
          "start": 50, "min": 0, "max": 100, "red": R["SEA_RED"], "amber": R["SEA_AMBER"], "good": R["SEA_GOOD"], "higherIsBetter": True,
          "explanation": "Momentum of the Southeast Asia push: pipeline, hiring and distributor activity. 50 = today.",
+         "hint": "Momentum index: 50 = today",
          "why": "The spearhead only pays if the market it backs actually gains traction.",
          "formula": "Spearhead spend adds points; slow hiring, local-content rules, regional rivals and a sales team pulled to the US take them away. Lines are game assumptions.",
          "facts": ["mkt.sea_growth_pct", "mkt.sea_abs_growth", "hc.singapore_latest", "evt.sea_competitor"]},
     ]
+    def bands(iid):
+        """The instrument's own bands (instruments.csv): weakened from, not holding from, and which way is worse."""
+        w, n = fx["inst.%s.weakened" % iid], fx["inst.%s.not_holding" % iid]
+        return {"worsens": n["worsens"], "weakened": w["value"], "notHolding": n["value"], "text": "%s %s" % (w["note"], n["note"]), "facts": [w["id"], n["id"]]}
+
     sc["signals"] = [
-        {"id": "duty", "name": "US duty rate on EU pumps", "unit": "%", "decimals": 1, "start": F["duty.latest"], "explanation": "Effective US duty rate on EU dosing-pump imports (USITC, monthly).", "facts": ["duty.latest", "duty.threshold"]},
-        {"id": "prob", "name": "Tariff-end probability", "unit": "%", "decimals": 0, "start": F["prob.latest"], "explanation": "Prediction market: US tariffs on EU goods end within 12 months.", "facts": ["prob.latest", "prob.threshold"]},
-        {"id": "lop", "name": "Lost on price (12 mo)", "unit": "%", "decimals": 1, "start": F["lop.t12_latest"], "explanation": "Share of lost US deals with price as the reason, trailing 12 months.", "facts": ["lop.t12_latest", "lop.month_latest", "lop.threshold"]},
+        {"id": "duty", "name": "US duty rate on EU pumps", "unit": "%", "decimals": 1, "start": F["duty.latest"], "explanation": "Effective US duty rate on EU dosing-pump imports (USITC, monthly).", "facts": ["duty.latest", "duty.threshold"], "bands": bands("us-duty-rate")},
+        {"id": "prob", "name": "Tariff-end probability", "unit": "%", "decimals": 0, "start": F["prob.latest"], "explanation": "Prediction market: US tariffs on EU goods end within 12 months.", "facts": ["prob.latest", "prob.threshold"], "bands": bands("tariffs-end-probability")},
+        {"id": "lop", "name": "Lost on price (12 mo)", "unit": "%", "decimals": 1, "start": F["lop.t12_latest"], "explanation": "Share of lost US deals with price as the reason, trailing 12 months.", "facts": ["lop.t12_latest", "lop.month_latest", "lop.threshold"], "bands": bands("lost-on-price")},
     ]
 
     # ---------------------------------------------------------------- the player's options
@@ -274,8 +284,8 @@ def build(facts):
         o.update(kw)
         return o
 
-    def budget_option(alt, oid, name, summary, desc, cost, facts_, sea, winrate, push, why):
-        eff = [{"meter": "alignment", "set": align(alt, False), "label": "Incentive plan vs this budget", "facts": ["inc.sales_bonus", "inc.accelerator"]}]
+    def budget_option(alt, oid, name, summary, desc, cost, facts_, sea, winrate, push, why, rewritten=False):
+        eff = [{"meter": "alignment", "set": align(alt, rewritten), "label": "Pay rewritten in the December review" if rewritten else "Incentive plan vs this budget", "facts": ["inc.sales_bonus", "inc.accelerator"] + (["inc.review"] if rewritten else [])}]
         if sea:
             eff.append(fxe("sea", sea, "Spearhead spend behind Southeast Asia"))
         if winrate:
@@ -294,6 +304,11 @@ def build(facts):
                           "Sales expansion in Singapore, Jakarta and Ho Chi Minh City; distributors; fairs; application engineering. Southeast Asia grows %g%% a year." % F["mkt.sea_growth_pct"],
                           "EUR %gM to Southeast Asia" % tb, ["budget.line1", "budget.line2", "mkt.sea_growth_pct", "mkt.sea_abs_growth"], R["SEA_SPEND_MOMENTUM"], 0,
                           ["sales", "employees", "legislation"], {"sales": "Their bonus pays %d%% on US bookings." % F["inc.sales_bonus_us_weight"], "employees": "New Singapore hires get no commission for %d months." % F["inc.sea_no_commission_months"], "legislation": "Indonesia and Thailand are drafting local-content rules."}),
+            # The strengthened proposal: the December review is the only regular window to change 2027 pay (inc.review).
+            budget_option("sea", "budget_sea_pay", "SEA spearhead + December pay rewrite", "Fund the Southeast Asia plan and point 2027 pay at it.",
+                          "Same EUR %gM plan. In the December review, bonus, accelerator, quotas and new-hire commission follow Southeast Asia; the executive LTI still needs the board." % tb,
+                          "EUR %gM to Southeast Asia; pay rewritten in December" % tb, ["inc.review", "inc.sales_bonus", "inc.sea_new_hires", "inc.lti", "budget.line1"], R["SEA_SPEND_MOMENTUM"], 0,
+                          ["sales", "legislation"], {"sales": "The sales director's own bonus is rewritten.", "legislation": "Indonesia and Thailand are drafting local-content rules."}, rewritten=True),
             budget_option("us", "budget_us", "US spearhead (EUR %gM)" % tb, "Back the market that adds %gx more euros a year." % F["mkt.abs_growth_ratio"],
                           "The US dosing-pump market adds EUR %.1fM a year vs %.1fM in Southeast Asia, but a %g%% tariff applies." % (F["mkt.us_abs_growth"], F["mkt.sea_abs_growth"], d15),
                           "EUR %gM to the US" % tb, ["mkt.abs_growth_ratio", "mkt.us_share_trend", "tariff.sep_current"], 0, R["US_SPEND_WINRATE"],
@@ -318,8 +333,9 @@ def build(facts):
                boost=[{"when": LAST("operations", "delay_shipments"), "add": 60}]),
         option("incentives", "Rewrite the 2027 incentive plan", "people", "Board approval; one quarter of friction",
                "Point pay at the chosen spearhead.",
-               "Bonus, accelerator, quotas and new-hire commission follow the chosen market. The executive LTI needs the board.",
-               [{"meter": "alignment", "set": align(a, True), "when": {"alternative": a}, "label": "Pay now follows the spearhead"} for a in ("sea", "split", "us")],
+               "Outside the December review, so it needs the board and costs a quarter of friction (alignment %d points lower until next quarter). Bonus, accelerator, quotas and new-hire commission follow the chosen market. The executive LTI needs the board." % R["OFFCYCLE_FRICTION"],
+               [{"meter": "alignment", "set": align(a, True) - R["OFFCYCLE_FRICTION"], "when": {"alternative": a}, "label": "Pay follows the spearhead, mid-year: one quarter of friction"} for a in ("sea", "split", "us")]
+               + [{"meter": "alignment", "delta": R["OFFCYCLE_FRICTION"], "delay": 1, "label": "The mid-year change settles"}],
                once=True, icon="pen", facts=["inc.review", "inc.sales_bonus", "inc.lti"], pushback=["sales", "employees"],
                pushbackWhy={"sales": "The sales director's bonus is rewritten.", "employees": "Quotas reset; some will fear a reorganisation."},
                priority=45, requires=ALL({"meter": "alignment", "below": R["ALIGN_AMBER"]}),
@@ -468,7 +484,7 @@ def build(facts):
             lever("investigation", "investigation", "Open an investigation", "Scrutiny of pricing or the partner model.", [("winrate", -3, 0), ("margin", -2, 0)]),
             lever("delay", "delay", "Delay the decision", "Not this quarter.", [("sea", -4, 0)]),
         ],
-        "rules": [rule("l_announce", ALL(T(2), NOT(DEAL)), "deal_announce", "US–EU tariff deal announced, ratification pending",
+        "rules": [rule("l_announce", ALL(T(2), NOT(DEAL), NOT(NODEAL)), "deal_announce", "US–EU tariff deal announced, ratification pending",
                        "We have an agreement in principle. The duty falls once it is ratified.", "Announcing now gives the US leverage before the deal text is final.",
                        [], facts_=["prob.latest", "prob.threshold", "duty.threshold", "tariff.sep_previous"], chain="tariff deal announced")]
                  + deal_rules + [
@@ -689,11 +705,14 @@ def build(facts):
         {"id": "budget-intact", "statement": "The full spearhead budget stays available for the plan (game assumption).", "owner": "", "meter": "budget",
          "threshold": tb - F["budget.smallest_line"], "direction": "below", "decision": dec_title("spearhead-southeast-asia"), "facts": ["budget.total", "budget.smallest_line"]},
         {"id": "duty-tripwire", "statement": "Revisit if the US duty rate on EU dosing pumps falls below %g%%." % F["duty.threshold"], "owner": "", "signal": "duty",
-         "threshold": F["duty.threshold"], "direction": "below", "decision": dec_title("spearhead-southeast-asia"), "recordedStatus": F["dec.spearhead-southeast-asia"], "facts": ["duty.threshold", "asm.us-tariffs-stay-high"]},
+         "threshold": F["duty.threshold"], "direction": "below", "decision": dec_title("spearhead-southeast-asia"), "recordedStatus": F["dec.spearhead-southeast-asia"], "facts": ["duty.threshold", "asm.us-tariffs-stay-high", "inst.us-duty-rate.not_holding"],
+         "better": "Revisit when a US–EU tariff deal is announced, or when the duty falls below %g%% (the instrument's own 'not holding' line). A deal returns the duty to %g%%, which is never below %g%%." % (F["inst.us-duty-rate.not_holding"], d5, F["duty.threshold"])},
         {"id": "prob-tripwire", "statement": "Revisit if the probability that US tariffs end within 12 months rises above %g%%." % F["prob.threshold"], "owner": "", "signal": "prob",
-         "threshold": F["prob.threshold"], "direction": "above", "decision": dec_title("spearhead-southeast-asia"), "facts": ["prob.threshold", "prob.latest"]},
+         "threshold": F["prob.threshold"], "direction": "above", "decision": dec_title("spearhead-southeast-asia"), "facts": ["prob.threshold", "prob.latest", "inst.tariffs-end-probability.weakened"],
+         "better": "Revisit above %g%% (the instrument's 'weakened' line). In the game the market prices an announced deal at %d%%, under the %g%% trigger." % (F["inst.tariffs-end-probability.weakened"], R["DEAL_PROB_ANNOUNCED"], F["prob.threshold"])},
         {"id": "lop-tripwire", "statement": "Revisit if the share of US deals lost on price falls below %g%%." % F["lop.threshold"], "owner": "", "signal": "lop",
-         "threshold": F["lop.threshold"], "direction": "below", "decision": dec_title("spearhead-southeast-asia"), "facts": ["lop.threshold", "lop.t12_latest", "lop.month_latest"]},
+         "threshold": F["lop.threshold"], "direction": "below", "decision": dec_title("spearhead-southeast-asia"), "facts": ["lop.threshold", "lop.t12_latest", "lop.month_latest", "inst.lost-on-price.not_holding"],
+         "better": "Revisit below %g%% (the instrument's own 'not holding' line) on a 3-month average: the 12-month figure still reads %.1f%% two months after the duty falls." % (F["inst.lost-on-price.not_holding"], lop_q3)},
     ]
 
     # ---------------------------------------------------------------- summary content
@@ -722,7 +741,101 @@ def build(facts):
         {"when": "Now", "what": "Brno staffing (%d needed vs %d actual); correct the \"Armed\" record." % (F["brno.required_per_week"], actual), "facts": ["brno.required_per_week", "brno.record_status"]},
         {"when": "Before committing the EUR %gM" % tb, "what": "Name owners for the %d spearhead assumptions; add a tripwire on a deal announcement." % F["asm.unowned_count"], "facts": ["asm.unowned_count", "prob.threshold"]},
     ]
+    # ---------------------------------------------------------------- opening briefing (shown before round 1)
+    # The situation in four points, the proposal, and the decisions already in force with their tripwire status
+    # (decisions.csv). Tripwires already breached at the start are added by the game itself.
+    def dec_status(did):
+        head, _, rest = F["dec." + did].partition(": ")
+        return head, re.sub(r"\d{4}-\d{2}-\d{2}", lambda m: nice_date(m.group(0)), rest)
+
+    def dec_owner(did):
+        m = re.search(r"Owner: ([^.]+)\.", fx["dec." + did]["note"] or "")
+        name = m.group(1) if m else ""
+        if name.startswith("Demo presenter"):
+            return "Sales director"
+        p = next((x for x in facts if x["id"].startswith("person.") and x["label"] == name), None)
+        if p is None:
+            return name
+        return "Sales director" if p["id"] == "person.presenter" else "%s (%s)" % (name, p["value"])
+
+    tariff_from = re.search(r"\d{4}-\d{2}-\d{2}", fx["tariff.sep_current"]["label"]).group(0)
+    brief_decs = []
+    for did, tone in (("hold-us-prices", "fired"), ("renew-service-contracts", "fired"), ("brno-assembly", "stale"), ("spearhead-southeast-asia", "proposed")):
+        head, rest = dec_status(did)
+        if did == "brno-assembly":
+            head, rest = "Armed, but stale", "Last reading %d h/week, %d days ago; the weekly sheet says %d." % (F["brno.recorded_reading"], F["brno.days_since_reading"], actual)
+        if did == "spearhead-southeast-asia":
+            n_un = F["asm.unowned_count"]
+            head, rest = "Proposed", "Tripwire armed (duty %s). %s" % (rest.split(" on ")[0], "None of its 3 assumptions has an owner." if n_un == 3 else "%d of its 3 assumptions have no owner." % n_un)
+        brief_decs.append({"title": dec_title(did), "owner": dec_owner(did), "statusLabel": head, "status": rest, "tone": tone, "facts": ["dec." + did]})
+    sc["briefing"] = {
+        "title": "The situation in four points",
+        "asOf": "Case date %s" % nice_date(F["case.today"]),
+        "points": [
+            "The US tariff on EU separators rose from %g%% to %g%% on %s. If list prices hold, the US separator margin falls from %g%% to %g%%." % (d5, d15, nice_date(tariff_from), F["orders.margin_5"], F["orders.margin_15"]),
+            "%d US separator orders worth EUR %.1fM ship before the end of March; %d of those customers ask for price protection." % (F["orders.count"], F["orders.total_list"] / 1e6, F["orders.pp_count"]),
+            "Shipping them on time needs %d Brno assembly hours a week; the latest week gave %d, and two separator fitters leave in November." % (F["brno.required_per_week"], actual),
+            "US service renewals fell to %d%% last quarter, below the %g%% the June decision assumed." % (round(F["ren.latest_rate"]), F["ren.threshold"]),
+        ],
+        "proposal": "The sales director proposes putting the whole EUR %gM 2027 spearhead budget into Southeast Asia, where the dosing-pump market grows %.1f%% a year, and not making the US the spearhead this year." % (tb, F["mkt.sea_growth_pct"]),
+        "decisions": brief_decs,
+        "facts": ["case.today", "tariff.sep_current", "orders.margin_5", "orders.margin_15", "orders.count", "orders.total_list", "orders.pp_count", "brno.required_per_week", "brno.latest_actual_hours", "evt.fitters_resign", "ren.latest_rate", "ren.threshold", "mkt.sea_growth_pct"],
+    }
     sc["scoring"] = {"weights": {m["id"]: 1 for m in sc["meters"]}}
+
+    # ---------------------------------------------------------------- worlds the board summary compares
+    # The game is played in the first world. The summary re-runs every path in the others, so a ranking that
+    # depends on the tariff deal shows up as such.
+    sc["worlds"] = [
+        {"id": "deal", "label": "Tariff deal announced in Q2", "flags": {},
+         "note": "As played: a US-EU deal is announced in Q2 and the duty falls back to %g%% from %s." % (d5, nice_date(R["DEAL_EFFECTIVE"]))},
+        {"id": "nodeal", "label": "No tariff deal in 2027", "flags": {"world": "nodeal"},
+         "note": "The prediction market gave a deal within 12 months %d%% on the case date (high in 2026: %d%%)." % (F["prob.latest"], F["prob.max_2026"])},
+    ]
+
+    # ---------------------------------------------------------------- euros: rough annual run-rate per meter unit
+    sc["money"] = {
+        "note": "Rough annual run-rates at last year's volumes, from the case data. Not a forecast.",
+        "meters": {
+            "margin": {"eurPerUnit": F["rev.us_separators_12m"] * 1e6 / 100, "per": "percentage point of US separator margin",
+                       "basis": "US separator net revenue EUR %.1fM over the last 12 months" % F["rev.us_separators_12m"], "facts": ["rev.us_separators_12m"]},
+            "winrate": {"eurPerUnit": F["pipe.closed_12m"] / 100 * F["pipe.avg_deal_12m"], "per": "point of US win rate (list value of deals)",
+                        "basis": "%d closed US deals a year at EUR %.0fk on average" % (F["pipe.closed_12m"], F["pipe.avg_deal_12m"] / 1e3), "facts": ["pipe.closed_12m", "pipe.avg_deal_12m"]},
+            "renewals": {"eurPerUnit": ren[3]["V"] / 100, "per": "point of Q3 service renewals (annual service value)",
+                         "basis": "EUR %.1fM a year of service contracts due in Q3 2027" % (ren[3]["V"] / 1e6), "facts": ["ren.window3_value"]},
+            "budget": {"eurPerUnit": 1e6, "per": "EUR M of growth budget", "basis": "The budget meter is already in EUR M", "facts": ["budget.total"]},
+        },
+    }
+
+    # ---------------------------------------------------------------- decision record (Atenos schema: decisions / assumptions / instruments)
+    owners = {"decision": owner("elina"), "pricing": owner("jonas"), "operations": owner("aino"), "service": owner("oskari"),
+              "people": owner("elina"), "partner": owner("jonas"), "growth": owner("elina")}
+    for d_ in sc["decisions"]:
+        for o in d_["options"]:
+            o.setdefault("owner", owners.get(o["category"], ""))
+            o.setdefault("impact", "high" if o["category"] == "decision" else "medium")
+            o.setdefault("reversibility", "partly reversible" if o["id"] in ("incentives", "budget_sea_pay", "us_assembly") else "reversible")
+    inst_rows = []
+    for sig, iid, asm_id in (("duty", "us-duty-rate", "duty-tripwire"), ("prob", "tariffs-end-probability", "prob-tripwire"), ("lop", "lost-on-price", "lop-tripwire")):
+        row = fx["inst." + iid]["row"]
+        a = next(x for x in sc["assumptions"] if x["id"] == asm_id)
+        inst_rows.append({"instrument_id": iid, "assumption_id": "us-tariffs-stay-high", "question": row["question"], "look_at": row["look_at"], "unit": row["unit"],
+                          "cadence": row["cadence"], "holding": row["holding"], "weakened": row["weakened"], "not_holding": row["not_holding"],
+                          "revisit_when": a["better"], "data_file": row["data_file"]})
+    sc["ledger"] = {
+        "decisionId": "spearhead-2027",
+        "replacesDecision": dec_title("spearhead-southeast-asia"),
+        "informationBasis": "Response Simulation rehearsal of the spearhead proposal against six agents, built from the Vireon case data (case date %s)." % F["case.today"],
+        "newAssumptions": [
+            {"assumption_id": "pay-follows-spearhead", "statement": "The 2027 incentive plan pays sales for the chosen spearhead market.", "owner": owner("elina"),
+             "basis": "Rehearsal: with the current plan, %d of 6 pay components pull away from Southeast Asia and sales chase the US." % sum(1 for _, sc_, _ in comps if sc_["sea"] < 0)},
+            {"assumption_id": "brno-ships-us-orders", "statement": "Brno gives %d assembly hours a week to US orders until the last open order ships." % F["brno.required_per_week"], "owner": owner("aino"),
+             "basis": "Weekly sheet %d h/week against %d needed; %d orders ship late without a fix." % (actual, F["brno.required_per_week"], len(slip_nofix))},
+            {"assumption_id": "protected-four-stay", "statement": "The %d customers who asked for price protection renew their service contracts." % F["orders.pp_count"], "owner": owner("oskari"),
+             "basis": "EUR %.0fk a year of service renews in Dec, Dec, Jun and Sep; a surcharge without protection makes them lapse in the rehearsal." % (F["pp.service_value_total"] / 1e3)},
+        ],
+        "instruments": inst_rows,
+    }
 
     # Facts travel with the scenario (source = CSV file).
     sc["facts"] = [{"id": x["id"], "label": x["label"], "value": x["value"], "unit": x["unit"], "source": x["source_file"], "note": x["note"], "group": x["group"]} for x in facts]

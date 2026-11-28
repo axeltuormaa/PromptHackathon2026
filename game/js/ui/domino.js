@@ -4,11 +4,14 @@ import { meterOf } from '../core/engine.js';
 import { esc, signed } from './dom.js';
 import { icon } from './icons.js';
 
-// Result nodes: the meters that moved most for the player in this round.
+// Result nodes: what the agents and knock-ons did to the meters this round. The decision's own effects and news
+// (e.g. a quarterly reset) are not consequences of the chain, so they are left out here and shown in "What changed".
 export function outcomeNodes(scn, situation, n = 2) {
-  return (situation.moved || []).slice(0, n).map((m) => {
+  const chainOnly = Array.isArray(situation.chainMoved); // older saved records have only "moved"
+  return (chainOnly ? situation.chainMoved : situation.moved || []).slice(0, n).map((m) => {
     const def = meterOf(scn, m.id);
-    return { kind: 'result', icon: def.icon || 'gauge', label: `${def.name} ${signed(m.delta, def.decimals ?? 0)}`, impact: m.impact, reactsTo: [] };
+    const delta = chainOnly ? m.chain : m.delta;
+    return { kind: 'result', icon: def.icon || 'gauge', label: `${def.name} ${signed(delta, def.decimals ?? 0)}`, impact: chainOnly ? m.chainImpact : m.impact, reactsTo: [] };
   });
 }
 

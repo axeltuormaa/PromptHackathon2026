@@ -5,7 +5,7 @@ import { currentDecision, isOver } from './core/engine.js';
 import { $, $$, esc, store, toast, pickFile, download, sleep, factValueText } from './ui/dom.js';
 import { icon } from './ui/icons.js';
 import { infoBtn, initInfo, setFactLookup, closeInfo } from './ui/info.js';
-import { startGame, commit, next, currentGame } from './ui/board.js';
+import { startGame, commit, next, currentGame, exitHistory } from './ui/board.js';
 import { renderSummary } from './ui/summary.js';
 import { openWizard, WIZARD_KEY } from './ui/wizard.js';
 import { buildScenarioFromDraft, newDraft } from './wizard/model.js';
@@ -16,7 +16,7 @@ const GLOSSARY = [
   ['Decision', 'The one big choice you make each round, from two to four cards. Later cards depend on what the agents just did: some appear, some disappear.'],
   ['The six agents', 'Competitors, legislation, customers (outside); employees, sales teams, operations (inside). Each acts in its own interest and never helps you out of loyalty.'],
   ['Reaction', 'What an agent does after your decision: one action, a headline, a quote and the meters it moves. It can build on what earlier agents did that round.'],
-  ['Mood', 'How well the game is going for an agent, 0–100, from the meters it cares about. A rival is happy when your win rate is low.'],
+  ['Position', 'Shown as a bar under each agent: how well the game is going for that agent, 0–100, from the meters it cares about. A rival is happy when your win rate is low.'],
   ['Domino chain', 'The short sequence of icons that shows how one round compounded: rival cuts price, sales discounts, margin falls, finance tightens approvals.'],
   ['Meter', 'A number you watch, such as margin or retention. Green is fine, amber means revisit, red means it hurts.'],
   ['Tripwire', 'A threshold on a meter or signal that says "revisit this decision". Crossing it raises an alert naming the owner.'],
@@ -111,7 +111,7 @@ async function saveRound(scn, key, actions) {
 
 async function play(scn, quickPath = null) {
   APP.scenario = scn;
-  const cache = APP.mode === 'replay' ? await loadCache(scn) : null;
+  const cache = await loadCache(scn); // saved AI rounds replay only in replay mode; saved "ask" answers work in any mode
   setBrand(scn);
   setFactLookup((id) => (scn.facts || []).find((f) => f.id === id));
   renderDrawer();
@@ -152,8 +152,8 @@ function glossary() {
   modal(`<h2 id="modalTitle">Glossary</h2><dl class="glossary">${GLOSSARY.map(([t, d]) => `<dt>${esc(t)}</dt><dd>${esc(d)}</dd>`).join('')}</dl>`);
 }
 function settings() {
-  const hint = APP.aiAvailable ? `Calls ${esc(APP.aiModel)} through the local server, one agent at a time. Each reply is validated and its effects are clamped to the lever limits; every full run is saved to game/cache for offline replay.`
-    : 'Unavailable: start the game with <code>python3 game/server.py</code> and set <code>ANTHROPIC_API_KEY</code> in that terminal.';
+  const hint = APP.aiAvailable ? `Calls ${esc(APP.aiModel)} through the local server, one agent at a time, with each agent's memory of earlier quarters. Each reply is validated and its effects are clamped to the lever limits; every run and every answer to "Ask" is saved to game/cache for offline replay.`
+    : 'Unavailable: log in once with <code>claude</code> (Claude Code, your Claude subscription), then start the game with <code>python3 game/server.py</code>.';
   const haveCache = Object.keys(APP.cacheIndex).length > 0;
   const close = modal(`<h2 id="modalTitle">Settings</h2>
     <fieldset class="modes"><legend>How the six agents decide</legend>
@@ -203,9 +203,10 @@ async function boot() {
   $('#commitBtn').onclick = commit;
   $('#nextBtn').onclick = next;
   document.addEventListener('keydown', (e) => {
-    if (e.key !== 'Escape') return;
+    if (e.key !== 'Escape' || e.defaultPrevented) return; // an open ⓘ popover handles Esc first
     if (!$('#modal').classList.contains('hidden')) $('#modal').classList.add('hidden');
     else if ($('#drawer').classList.contains('open')) toggleDrawer(false);
+    else if (!$('#screen-game').classList.contains('hidden')) exitHistory();
   });
 
   const idx = await fetch('scenarios/index.json').then((r) => r.json());

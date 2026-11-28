@@ -2,25 +2,144 @@
 // the chain reaction that hurt most, the agent that gained most at your expense, what you didn't see coming, signals to watch
 // (with thresholds) and decision points. Pure functions.
 import {
-  createGame, playRound, simulatePath, score, test, meterOf, signalOf, agentOf, roundLabel, band, currentDecision, isOver, agentScore, optionById,
+  createGame, playRound, simulatePath, score, test, meterOf, signalOf, agentOf, roundLabel, band, currentDecision, isOver, agentScore, optionById, bandStatus,
 } from './engine.js';
 import { impactOfDelta } from './base.js';
 
 // ------------------------------------------------------------------ path search
 // Every path through the option menus (at most four options for 3–4 rounds, so a few hundred rule-based simulations).
 // Ties keep the earlier option, which is the more urgent one.
-export function searchPaths(scn) {
-  let best = null;
+export function allPaths(scn) {
+  const out = [];
   const dfs = (s, path) => {
-    if (isOver(scn, s)) {
-      const sc = score(scn, s.meters).total;
-      if (!best || sc > best.score) best = { score: sc, path, state: s };
-      return;
-    }
+    if (isOver(scn, s)) { out.push({ score: score(scn, s.meters).total, path, state: s }); return; }
     for (const o of currentDecision(scn, s).options) dfs(playRound(scn, s, o.id).state, [...path, o.id]);
   };
   dfs(createGame(scn), []);
-  return best;
+  return out;
+}
+const strongest = (paths) => paths.reduce((b, p) => (!b || p.score > b.score ? p : b), null);
+const weakest = (paths) => paths.reduce((b, p) => (!b || p.score < b.score ? p : b), null);
+export function searchPaths(scn) { return strongest(allPaths(scn)); }
+
+// The scenario in another world: same game, different starting flags (e.g. "no tariff deal").
+export function inWorld(scn, world) {
+  return { ...scn, initialFlags: { ...(scn.initialFlags || {}), ...(world.flags || {}) } };
+}
+
+// ------------------------------------------------------------------ compare and strengthen (step 6 of the challenge)
+// For every opening card: the strongest and weakest follow-up in each world, the cards that strengthen it, the
+// cards that appear in every strongest path (no-regret moves), and whether the top opening changes between worlds.
+export function compareOpenings(scn, playerPath) {
+  const worlds = (scn.worlds && scn.worlds.length ? scn.worlds : [{ id: 'base', label: 'As played', flags: {} }]);
+  const openings = currentDecision(scn, createGame(scn)).options;
+  const perWorld = worlds.map((w) => ({ world: w, paths: allPaths(inWorld(scn, w)) }));
+  const name = (id) => optionById(scn, id)?.name || id;
+  const rows = openings.map((o) => {
+    const cells = perWorld.map(({ world, paths }) => {
+      const mine = paths.filter((p) => p.path[0] === o.id);
+      const best = strongest(mine);
+      const worst = weakest(mine);
+      return { world: world.id, best: best && { score: best.score, path: best.path, names: best.path.map(name) }, worst: worst && { score: worst.score, path: worst.path, names: worst.path.map(name) } };
+    });
+    const asWritten = scn.proposedPath?.[0] === o.id ? simulatePath(scn, scn.proposedPath) : null;
+    const strengtheners = [...new Set(cells[0].best.path.slice(1).filter((id) => !['hold', 'review'].includes(id)))].map(name);
+    return { id: o.id, name: o.name, alternative: o.alternative || null, cells, strengtheners, proposed: scn.proposedPath?.[0] === o.id, played: playerPath?.[0] === o.id,
+      asWritten: asWritten ? { score: score(scn, asWritten.meters).total, names: scn.proposedPath.map(name) } : null };
+  });
+  // No-regret: cards in the strongest path of every opening, in every world.
+  const sets = rows.flatMap((r) => r.cells.map((c) => new Set(c.best.path.slice(1))));
+  const noRegret = [...sets[0] || []].filter((id) => !['hold', 'review'].includes(id) && sets.every((st) => st.has(id))).map((id) => ({ id, name: name(id) }));
+  const tops = perWorld.map(({ world }, i) => {
+    const r = rows.reduce((b, x) => (!b || x.cells[i].best.score > b.cells[i].best.score ? x : b), null);
+    return { world, opening: r.name, id: r.id, score: r.cells[i].best.score };
+  });
+  return { worlds, rows, noRegret, tops, flips: new Set(tops.map((t) => t.id)).size > 1 };
+}
+
+// Where the score difference between two end states comes from, meter by meter.
+export function scoreGap(scn, mine, theirs) {
+  const a = score(scn, mine).parts;
+  const b = score(scn, theirs).parts;
+  return a.map((p, i) => ({ id: p.id, name: p.name, points: b[i].points - p.points })).filter((x) => Math.abs(x.points) >= 0.5).sort((x, y) => Math.abs(y.points) - Math.abs(x.points));
+}
+
+// Rough euros: meter differences times the scenario's documented run-rates (scenario.money).
+export function inEuros(scn, mine, theirs) {
+  const money = scn.money?.meters || {};
+  return Object.entries(money).map(([id, m]) => {
+    const def = meterOf(scn, id);
+    if (!def) return null;
+    const delta = theirs[id] - mine[id];
+    return { id, name: def.name, delta, eur: delta * m.eurPerUnit * (def.higherIsBetter ? 1 : -1), per: m.per, basis: m.basis, rate: m.eurPerUnit, facts: m.facts || [] };
+  }).filter((x) => x && Math.abs(x.eur) >= 1000);
+}
+
+// ------------------------------------------------------------------ tripwire audit
+// For each signal tripwire with instrument bands: did it warn in time? Plus unowned assumptions and records that
+// said "Armed" while the data was already past the line.
+export function tripwireAudit(scn, s) {
+  const breachedNow = (a, v) => (a.direction === 'above' ? v > a.threshold : v < a.threshold);
+  const signals = scn.assumptions.filter((a) => a.signal && signalOf(scn, a.signal)?.bands).map((a) => {
+    const def = signalOf(scn, a.signal);
+    let firstBad = null;
+    let firstFired = null;
+    for (const h of s.history) {
+      const v = h.signalsEnd[a.signal];
+      if (firstBad === null && bandStatus(def, v) === 'not holding') firstBad = h.round;
+      if (firstFired === null && breachedNow(a, v)) firstFired = h.round;
+    }
+    const v = s.signals[a.signal];
+    const bandNow = bandStatus(def, v);
+    let verdict;
+    let tone;
+    if (firstBad && !firstFired) { verdict = `Never fired, though its own instrument said "not holding" from ${roundLabel(scn, firstBad)}.`; tone = 'bad'; }
+    else if (firstBad && firstFired > firstBad) { verdict = `Fired in ${roundLabel(scn, firstFired)}, after its own instrument said "not holding" in ${roundLabel(scn, firstBad)}.`; tone = 'bad'; }
+    else if (firstFired) { verdict = `Fired in ${roundLabel(scn, firstFired)}.`; tone = 'ok'; }
+    else if (bandNow === 'weakened') { verdict = 'Quiet while its instrument reads "weakened".'; tone = 'warn'; }
+    else { verdict = 'Quiet; its instrument reads "holding".'; tone = 'ok'; }
+    return { id: a.id, name: def.name, value: `${fmtVal(def, v)}${def.unit === '%' ? '%' : ` ${def.unit}`}`, band: bandNow, bandText: def.bands.text || '', threshold: thresholdText(scn, a), fired: !!firstFired, verdict, tone, better: a.better || '', owner: a.owner || '', statement: a.statement, facts: [...new Set([...(a.facts || []), ...(def.bands.facts || [])])] };
+  });
+  const unowned = scn.assumptions.filter((a) => !a.owner).map((a) => a.statement);
+  const stale = scn.assumptions.filter((a) => a.meter && /^armed/i.test(a.recordedStatus || '') && s.history[0] && [...s.history[0].alerts, ...s.history[0].eventAlerts].some((al) => al.assumption === a.id))
+    .map((a) => ({ name: meterOf(scn, a.meter).name, record: a.recordedStatus, owner: a.owner || '', facts: a.facts || [] }));
+  return { signals, unowned, stale };
+}
+
+// ------------------------------------------------------------------ calibration: the team's calls before each reveal
+// Each call is a forecast that it happens with the stated confidence; Brier = mean((p − outcome)²), 0 is perfect.
+export function calibration(s) {
+  const calls = [];
+  for (const h of s.history) {
+    const c = h.call;
+    if (!c) continue;
+    if (c.hitAgent !== null && c.hitAgent !== undefined) calls.push({ round: h.round, kind: 'agent', p: c.conf / 100, hit: c.hitAgent });
+    if (c.hitMeter !== null && c.hitMeter !== undefined) calls.push({ round: h.round, kind: 'meter', p: c.conf / 100, hit: c.hitMeter });
+  }
+  if (!calls.length) return null;
+  const hits = calls.filter((c) => c.hit).length;
+  const conf = calls.reduce((a, c) => a + c.p, 0) / calls.length;
+  const brier = calls.reduce((a, c) => a + (c.p - (c.hit ? 1 : 0)) ** 2, 0) / calls.length;
+  const rate = hits / calls.length;
+  return { n: calls.length, hits, rate, conf, brier, over: conf - rate >= 0.15, under: rate - conf >= 0.15 };
+}
+
+// ------------------------------------------------------------------ before you commit (the three things to do)
+function beforeCommit(scn, playerPath, cmp, audit) {
+  const out = [];
+  const mine = cmp.rows.find((r) => r.played) || cmp.rows.find((r) => r.proposed);
+  if (mine) {
+    const family = cmp.rows.filter((r) => r.alternative && r.alternative === mine.alternative);
+    const best = (family.length ? family : [mine]).reduce((b, r) => (!b || r.cells[0].best.score > b.cells[0].best.score ? r : b), null);
+    const cards = best.cells[0].best.names.filter((n, i) => !['hold', 'review'].includes(best.cells[0].best.path[i]));
+    out.push({ title: `Play the strongest version of ${best.alternative ? 'this market choice' : 'your opening'}`, line: `${cards.join(' → ')}: ${best.cells[0].best.score}/100 in this model.`, kind: 'strengthen' });
+  }
+  if (cmp.noRegret.length) out.push({ title: `Do in every case: ${cmp.noRegret.map((x) => x.name).join(', ')}`, line: `It is in the strongest path of every opening${cmp.worlds.length > 1 ? `, in ${cmp.worlds.length === 2 ? 'both worlds' : 'every world'} tested (${cmp.worlds.map((w) => w.label).join(' / ')})` : ''}.`, kind: 'noregret' });
+  const quiet = audit.signals.filter((x) => x.tone === 'bad');
+  if (quiet.length || audit.unowned.length) {
+    out.push({ title: `Fix the tripwires before the money is spent`, line: [quiet.length ? `${quiet.length} of ${audit.signals.length} would not have warned you in time (${quiet.map((x) => x.name).join(', ')})` : '', audit.unowned.length ? `${audit.unowned.length} tripwire${audit.unowned.length > 1 ? 's have' : ' has'} no owner` : ''].filter(Boolean).join('; ') + '.', kind: 'tripwires' });
+  }
+  return out.slice(0, 3);
 }
 export const bestPath = (scn) => searchPaths(scn).path;
 const samePath = (a, b) => JSON.stringify(a || []) === JSON.stringify(b || []);
@@ -65,7 +184,10 @@ function biggestChain(scn, s) {
   if (!best) return null;
   const h = best.h;
   const nodes = h.chain.filter((n) => n.kind === 'player' || n.impact < 0 || n.reactsTo.some((x) => x !== 'player') || n.kind === 'world');
-  const moves = meterMoves(scn, h.metersStart, h.metersEnd).filter((m) => m.impact < -0.01).sort((a, b) => a.impact - b.impact).slice(0, 3);
+  // What the chain itself did: agents and knock-ons only (not the decision's own effects or news).
+  const moves = (h.situation.chainMoved || meterMoves(scn, h.metersStart, h.metersEnd))
+    .map((m) => (h.situation.chainMoved ? { id: m.id, name: meterOf(scn, m.id).name, delta: m.chain, impact: m.chainImpact } : m))
+    .filter((m) => m.impact < -0.01).sort((a, b) => a.impact - b.impact).slice(0, 3);
   return {
     round: h.round, label: roundLabel(scn, h.round), option: h.option.name, nodes, moves, links: best.linked,
     steps: h.actions.filter((a) => a.impact < 0 || a.reactsTo.some((x) => x !== 'player')).map((a) => ({ agent: a.agent, headline: a.headline, reactsTo: a.reactsTo, quote: a.quote, why: a.why, effects: a.effects, facts: a.facts })),
@@ -132,7 +254,7 @@ function signalsToWatch(scn, s) {
     const def = a.meter ? meterOf(scn, a.meter) : signalOf(scn, a.signal);
     const v = a.meter ? s.meters[a.meter] : s.signals[a.signal];
     const fired = a.direction === 'above' ? v > a.threshold : v < a.threshold;
-    return { name: def.name, statement: a.statement, threshold: thresholdText(scn, a), value: `${fmtVal(def, v)} ${def.unit}`.trim(), fired, owner: a.owner || 'No owner', facts: a.facts, decision: a.decision || '' };
+    return { name: def.name, statement: a.statement, threshold: thresholdText(scn, a), value: `${fmtVal(def, v)} ${def.unit}`.trim(), fired, owner: a.owner || 'No owner', facts: a.facts, decision: a.decision || '', band: a.signal ? bandStatus(def, v) : null, better: a.better || '' };
   });
 }
 
@@ -159,7 +281,7 @@ export function buildSummary(scn, finalState, playerPath) {
   const you = { path: playerPath, state: finalState, score: score(scn, finalState.meters) };
   const found = searchPaths(scn);
   let other;
-  if (!samePath(found.path, playerPath)) other = { label: 'Best path the search found', note: 'Every path through the option menus is simulated with the same rule-based agents; this is the one that ends with the highest score.', path: found.path };
+  if (!samePath(found.path, playerPath)) other = { label: 'Strongest path in this model', note: 'Every path through the option menus is simulated with the same rule-based agents; this is the one that ends with the highest score. It is the strongest under this model\'s assumptions, not a prediction: the comparison below shows what changes the ranking.', path: found.path };
   else if (scn.proposedPath && !samePath(scn.proposedPath, playerPath)) other = { label: 'The move as proposed', note: 'Your path is the best the search found; compared with the proposal as written.', path: scn.proposedPath };
   else other = { label: 'Holding course', note: 'Your path is the best the search found; compared with a game where you only make the opening decision and then hold course.', path: holdPath(scn) };
   other.state = simulatePath(scn, other.path);
@@ -170,8 +292,13 @@ export function buildSummary(scn, finalState, playerPath) {
   const gaps = meterMoves(scn, you.state.meters, other.state.meters).filter((m) => Math.abs(m.impact) >= 0.02).sort((a, b) => b.impact - a.impact);
   const divergence = idx >= 0 ? { round: roundLabel(scn, idx + 1), yours: optionById(scn, playerPath[idx])?.name || playerPath[idx], theirs: optionById(scn, other.path[idx])?.name || other.path[idx], better: gaps.filter((g) => g.impact > 0).slice(0, 3) } : null;
 
+  const compare = compareOpenings(scn, playerPath);
+  const audit = tripwireAudit(scn, finalState);
   return {
-    you, other, divergence,
+    you, other, divergence, compare, audit, calibration: calibration(finalState),
+    before: beforeCommit(scn, playerPath, compare, audit),
+    gap: scoreGap(scn, you.state.meters, other.state.meters),
+    euros: inEuros(scn, you.state.meters, other.state.meters),
     chain: biggestChain(scn, finalState),
     winner: biggestWinner(scn, finalState),
     surprises: surprises(scn, finalState),

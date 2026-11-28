@@ -273,7 +273,24 @@ export function agentContext(scn, w, agent) {
     playerDecision: { id: opt.id, name: opt.name, summary: opt.summary || '', category: opt.category || 'other' },
     actionsSoFar: (w.actions || []).map((a) => ({ agent: a.agent, name: a.agentName, lever: a.lever, headline: a.headline, quote: a.quote, effects: a.effects })),
     canReactTo: ['player', ...(w.actions || []).map((a) => a.agent)],
+    previousRounds: previousRounds(scn, w, agent),
   };
+}
+
+// Memory across quarters: the player's earlier decisions, the news, and the earlier actions this agent could have
+// seen. Outside agents (competitors, regulators, customers) see only outside moves and their own; the company's
+// internal moves (employees, sales, operations, knock-ons) stay inside it.
+function previousRounds(scn, w, agent) {
+  const inside = agent.side === 'inside';
+  return (w.history || []).map((h) => ({
+    round: roundLabel(scn, h.round),
+    playerDecision: h.option?.name || h.optionId,
+    news: [...(h.startEvents || []), ...(h.events || [])].map((e) => e.name),
+    actions: (h.actions || []).filter((a) => inside || a.agent === agent.id || agentOf(scn, a.agent)?.side === 'outside')
+      .filter((a) => !a.quiet || a.effects.length)
+      .map((a) => ({ agent: a.agent, you: a.agent === agent.id, lever: a.lever, headline: a.headline })),
+    ...(inside ? { knockOns: (h.worldRules || []).map((r) => r.label) } : {}),
+  }));
 }
 
 // JSON schema the live-AI server asks the model to follow for ONE agent (structured outputs).

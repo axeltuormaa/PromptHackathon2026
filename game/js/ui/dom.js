@@ -16,7 +16,7 @@ export function withUnit(v, def, d) {
   if (!u) return s;
   return u === '%' ? `${s}%` : u.startsWith('/') ? `${s}${u}` : `${s} ${u}`;
 }
-export function signed(v, d = 0) { const s = num(Math.abs(v), d); return (v > 0 ? '+' : v < 0 ? '−' : '±') + s; }
+export function signed(v, d = 0) { const s = num(Math.abs(v), d); return (Math.round(Math.abs(v) * 10 ** d) === 0 ? '±' : v > 0 ? '+' : '−') + s; }
 export function factValueText(f) {
   if (f.value === null || f.value === undefined) return '';
   const v = typeof f.value === 'number' ? (Number.isInteger(f.value) ? f.value.toLocaleString('en-US') : String(Math.round(f.value * 10000) / 10000)) : String(f.value);

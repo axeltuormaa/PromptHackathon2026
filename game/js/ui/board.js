@@ -2,6 +2,7 @@
 // Round: decision cards → six agents react one at a time (arrows show who they react to) → world update → what changed + new decision.
 import {
   createGame, currentDecision, beginRound, actFor, finishRound, validateChoice, band, meterOf, signalOf, agentOf, roundLabel, isOver, optionById,
+  SOURCE_LABEL, breachedAtStart,
 } from '../core/engine.js';
 import { agentContext, categoryOf } from '../core/agents.js';
 import { thresholdText } from '../core/summary.js';
@@ -16,7 +17,7 @@ let CTX = null;   // app context: { mode, aiAvailable, cache, onFinish(state, pa
 
 export function startGame(scn, ctx) {
   CTX = ctx;
-  G = { scn, s: createGame(scn), selection: null, busy: false, path: [], shown: {}, quick: ctx.quickPath || null, links: [], moods: {}, cache: ctx.cache || null, lastRecord: null };
+  G = { scn, s: createGame(scn), selection: null, busy: false, path: [], shown: {}, quick: ctx.quickPath || null, links: [], moods: {}, cache: ctx.cache || null, lastRecord: null, view: null };
   G.shown = { ...G.s.meters };
   G.moods = { ...G.s.startAgentScores };
   $('#alerts').innerHTML = '';
@@ -25,6 +26,7 @@ export function startGame(scn, ctx) {
   $('#domino').textContent = 'The domino chain of the round appears here.';
   $('#situation').className = 'situation muted';
   $('#situation').textContent = 'After the agents act, a short summary of what changed appears here.';
+  $('#sitTitle').textContent = 'What changed';
   $('#sitSub').textContent = '';
   $('#reactSub').textContent = 'Decide to see how the six agents respond.';
   resetEvent();
@@ -32,12 +34,40 @@ export function startGame(scn, ctx) {
   $('#tableInfo').innerHTML = infoBtn({
     title: 'The six agents',
     what: 'After every decision six agents act in a fixed order, each in its own interest. They see the world as it is now plus what the agents before them just did, so effects compound. None of them helps you out of loyalty.',
-    lines: ['Outside: competitors, legislation, customers. Inside: employees, sales teams, operations.', 'Mood = how well the round went for that agent, from the meters it cares about.', 'A thin arrow shows who an agent is reacting to.'],
+    lines: ['Outside: competitors, legislation, customers. Inside: employees, sales teams, operations.', 'Position (the bar under each name) = how well the game is going for that agent, 0–100, from the meters it cares about.', 'A thin arrow shows who an agent is reacting to.'],
   }, 'How the six agents work');
   renderMeters(true);
+  setMetersTag(null);
   renderSeats();
   renderTurns();
   renderDecision();
+  renderBriefing();
+}
+
+// ------------------------------------------------------------------ opening briefing (before round 1)
+// The scenario's own briefing (situation, proposal, decisions in force) plus the tripwires that were already
+// breached before the first decision, so they are not read as consequences of round 1.
+function renderBriefing() {
+  const { scn } = G;
+  const b = scn.briefing || null;
+  const already = breachedAtStart(scn);
+  if (!b && !already.length) return;
+  const pts = (b?.points || []).map((p) => `<li>${esc(p)}</li>`).join('');
+  const decs = (b?.decisions || []).map((d) => `<li class="bd ${esc(d.tone || '')}"><span class="bd-status">${esc(d.statusLabel || '')}</span><span class="bd-body"><b>${esc(d.title)}</b><span class="bd-line">${esc(d.status || '')}${d.owner ? ` · owner: ${esc(d.owner)}` : ''}</span></span></li>`).join('');
+  const off = already.map((x) => {
+    const a = scn.assumptions.find((y) => y.id === x.assumption);
+    const def = a.meter ? meterOf(scn, a.meter) : signalOf(scn, a.signal);
+    return `<li><b>${esc(def.name)}</b> already ${esc(thresholdText(scn, a))}: ${esc(withUnit(x.value, def))} · owner: ${esc(a.owner || 'none')}</li>`;
+  }).join('');
+  $('#sitTitle').textContent = 'Before you decide';
+  $('#sitSub').textContent = b?.asOf || '';
+  const box = $('#situation');
+  box.className = 'situation briefing';
+  box.innerHTML = `${b?.title ? `<div class="brief-title">${esc(b.title)} ${infoBtn({ title: 'The opening briefing', what: 'What the leadership team knows before the first decision. Every number comes from the case data.', facts: b.facts || [] }, 'About the briefing')}</div>` : ''}
+    ${pts ? `<ul class="brief-points">${pts}</ul>` : ''}
+    ${b?.proposal ? `<p class="brief-proposal"><b>On the table:</b> ${esc(b.proposal)}</p>` : ''}
+    ${decs ? `<div class="b-title">Decisions already in force</div><ul class="brief-decs">${decs}</ul>` : ''}
+    ${off ? `<div class="b-title">Already off track before you start</div><ul class="brief-off">${off}</ul>` : ''}`;
 }
 export function currentGame() { return G; }
 
@@ -54,14 +84,29 @@ function applyChip(scn, ap) {
   if (ap.kind === 'signal') { const def = signalOf(scn, ap.id); return `<span class="chip sig" title="${esc(ap.label)}">${esc(`${def.name} → ${withUnit(ap.after, def)}`)}</span>`; }
   return deltaChip(scn, ap.id, ap.delta, ap.label);
 }
+const PART_ORDER = ['decision', 'earlier', 'news', 'agent', 'knockon'];
 const SOURCE_TEXT = { rules: 'Scenario rule table', template: 'Generic rule-based template', ai: 'Live AI (validated, effects clamped to the lever limits)', cache: 'Saved AI run (replayed offline)', 'rules-fallback': 'Rule-based fallback (the AI reply was unusable)' };
 
 // ------------------------------------------------------------------ top: rounds + meters
+// Played quarters are buttons that open the history view; the current quarter is marked with
+// aria-current; quarters not played yet are grey and inert.
 function renderTurns() {
   const { scn, s } = G;
-  $('#turns').innerHTML = scn.decision.roundLabels.map((l, i) => `<span class="turnpill ${i + 1 === s.round ? 'active' : i + 1 < s.round ? 'done' : ''}">${esc(l)}</span>`).join('');
+  const over = isOver(scn, s);
+  const off = G.busy ? 'disabled' : '';
+  const pills = scn.decision.roundLabels.map((l, i) => {
+    const r = i + 1;
+    if (r < s.round) {
+      const viewed = G.view === r;
+      return `<button type="button" class="turnpill done${viewed ? ' viewed' : ''}" data-view-round="${r}" aria-pressed="${viewed}" title="${viewed ? 'Back to now' : `Look back at ${esc(l)}`}" ${off}>${esc(l)}</button>`;
+    }
+    if (r === s.round && !over) return `<button type="button" class="turnpill active" data-now aria-current="step" title="The quarter you are deciding now" ${off}>${esc(l)}</button>`;
+    return `<span class="turnpill future" aria-disabled="true" title="Not played yet">${esc(l)}</span>`;
+  }).join('');
+  const note = G.view ? `<span class="viewnote" role="status">Viewing ${esc(roundLabel(scn, G.view))} · <button type="button" class="linkbtn" data-now>Back to now</button></span>` : '';
+  $('#turns').innerHTML = pills + note;
   const t = Math.min(s.round, scn.decision.rounds);
-  $('#turnSub').textContent = isOver(scn, s) ? 'Game over' : (scn.decision.roundNotes?.[t - 1] || roundLabel(scn, t));
+  $('#turnSub').textContent = over ? 'Game over' : (scn.decision.roundNotes?.[t - 1] || roundLabel(scn, t));
 }
 
 function meterInfo(m) {
@@ -75,15 +120,30 @@ function meterInfo(m) {
   if (carers.length) lines.push(`Agents who care: ${carers.join('; ')}`);
   return infoBtn({ title: m.name, what: m.explanation, why: m.why, lines, formula: m.formula, facts: m.facts }, `About ${m.name}`);
 }
+// Meters are shown in three groups (by their role) so seven numbers read as three questions.
+const METER_GROUPS = [
+  { label: 'Money', roles: ['finance', 'cash', 'customer'] },
+  { label: 'Market', roles: ['market', 'growth'] },
+  { label: 'Capacity & people', roles: ['operations', 'people'] },
+];
+function meterGroups(meters) {
+  const out = METER_GROUPS.map((g) => ({ label: g.label, meters: meters.filter((m) => g.roles.includes(m.role)) }));
+  const rest = meters.filter((m) => !METER_GROUPS.some((g) => g.roles.includes(m.role)));
+  if (rest.length) out.push({ label: 'Other', meters: rest });
+  return out.filter((g) => g.meters.length);
+}
 function renderMeters(build = false) {
   const { scn } = G;
   const wrap = $('#meters');
   wrap.style.setProperty('--n', scn.meters.length);
   if (build) {
-    wrap.innerHTML = scn.meters.map((m) => `
+    const groups = meterGroups(scn.meters);
+    wrap.innerHTML = '<div class="meters-tag hidden" id="metersTag" aria-live="polite"></div>'
+      + (groups.length > 1 ? groups.map((g) => `<div class="m-grouplabel" style="grid-column: span ${g.meters.length}">${esc(g.label)}</div>`).join('') : '')
+      + groups.flatMap((g) => g.meters).map((m) => `
       <div class="meter" data-id="${esc(m.id)}">
         <div class="m-head">${icon(m.icon, 'm-ic')}<span class="m-name">${esc(m.name)}</span>${meterInfo(m)}</div>
-        <div class="m-val"><span data-val></span></div>
+        <div class="m-val"><span data-val></span><span class="m-delta" data-delta></span></div><div class="m-from" data-from></div>${m.hint ? `<div class="m-hint">${esc(m.hint)}</div>` : ''}
         <div class="bar"><div class="fill" data-fill></div>${m.amber !== undefined ? '<div class="tick amber" data-amber></div>' : ''}${m.red !== undefined ? '<div class="tick red" data-red></div>' : ''}</div>
       </div>`).join('');
   }
@@ -121,6 +181,32 @@ function tween(node, m, to) {
   requestAnimationFrame(step);
 }
 function snap(meters) { for (const k of Object.keys(meters)) { G.shown[k] = meters[k]; updateMeter(k, meters[k]); } }
+// History view: each meter shows its value at the end of the viewed quarter, the change during it
+// and, on a line of its own, where it started; the strip gets a label. "Q1 2027" is shortened to "Q1".
+const shortRound = (label) => label.replace(/\s+\d{4}$/, '');
+function setMeterDeltas(from, to, quarter = '') {
+  for (const m of G.scn.meters) {
+    const d = document.querySelector(`.meter[data-id="${m.id}"]`);
+    const node = d?.querySelector('[data-delta]');
+    if (!node) continue;
+    const start = d.querySelector('[data-from]');
+    if (!from || !to) { node.textContent = ''; node.className = 'm-delta'; if (start) start.textContent = ''; continue; }
+    const delta = to[m.id] - from[m.id];
+    const flat = Math.abs(delta) < 10 ** -((m.decimals ?? 0) + 1);
+    const good = m.higherIsBetter ? delta > 0 : delta < 0;
+    node.textContent = flat ? '±0' : `${delta > 0 ? '▲' : '▼'} ${signed(delta, m.decimals ?? 0)}`;
+    node.className = `m-delta ${flat ? 'flat' : good ? 'good' : 'bad'}`;
+    if (start) start.textContent = `Start of ${quarter}: ${withUnit(from[m.id], m)}`;
+    d.setAttribute('aria-label', `${d.getAttribute('aria-label')}, start of ${quarter} ${withUnit(from[m.id], m)}, change during ${quarter} ${flat ? 'none' : signed(delta, m.decimals ?? 0)}`);
+  }
+}
+function setMetersTag(text, quarter = '') {
+  const tag = $('#metersTag');
+  $('#meters').classList.toggle('viewing', !!text);
+  if (!tag) return;
+  tag.classList.toggle('hidden', !text);
+  tag.innerHTML = text ? `${icon('clock', 'tiny')} ${esc(text)} <span class="muted">· arrows show the change during ${esc(quarter)}</span>` : '';
+}
 function nudge(effects) {
   for (const e of effects) {
     const m = meterOf(G.scn, e.meter);
@@ -142,9 +228,9 @@ function agentProfileInfo(a) {
 function seatHtml(a) {
   const cat = categoryOf(a.id);
   return `<div class="seat ${esc(a.side)}" data-agent="${esc(a.id)}">
-    <div class="seat-head"><span class="avatar ${esc(a.side)}">${icon(AGENT_ICON[a.id])}</span><span class="seat-who"><span class="seat-name">${esc(agentLabel(a))}</span><span class="seat-cat">${esc(cat.label)}</span></span>${agentProfileInfo(a)}</div>
+    <div class="seat-head"><span class="avatar ${esc(a.side)}">${icon(AGENT_ICON[a.id])}</span><span class="seat-who"><span class="seat-name">${esc(agentLabel(a))}</span><span class="seat-cat">${esc(cat.label)}</span></span><button type="button" class="askbtn" data-ask="${esc(a.id)}" aria-label="Ask ${esc(agentLabel(a))} a question" title="Ask this agent a question">Ask</button>${agentProfileInfo(a)}</div>
     <div class="mood" data-mood><span class="mood-bar"><span class="mood-fill" data-mood-fill></span></span><span class="mood-val" data-mood-val></span><span class="mood-delta" data-mood-delta></span>
-      ${infoBtn({ title: `${agentLabel(a)}: mood`, what: 'How well the game is going for this agent, 0–100. It is computed from the meters it cares about, so a rival is happy when your win rate is low.', lines: a.cares.map((c) => `${meterShort(G.scn, c.meter)}: weight ${c.weight}, ${c.wants === 'down' ? 'happier when it falls' : 'happier when it rises'}`) }, `How ${agentLabel(a)}'s mood is computed`)}</div>
+      ${infoBtn({ title: `${agentLabel(a)}: their position`, what: 'How well the game is going for this agent, 0–100. It is computed from the meters it cares about, so a rival is happy when your win rate is low.', lines: a.cares.map((c) => `${meterShort(G.scn, c.meter)}: weight ${c.weight}, ${c.wants === 'down' ? 'happier when it falls' : 'happier when it rises'}`) }, `How ${agentLabel(a)}'s position is computed`)}</div>
     <div class="bubble waiting" data-bubble><span class="muted">Waiting for your decision…</span></div>
   </div>`;
 }
@@ -266,7 +352,7 @@ function optionInfo(o) {
 function optionCard(o) {
   const sel = G.selection === o.id;
   return `<div class="opt ${sel ? 'selected' : ''}">
-      <button type="button" class="opt-main" data-opt="${esc(o.id)}" ${G.busy ? 'disabled' : ''} aria-pressed="${sel}">
+      <button type="button" class="opt-main" data-opt="${esc(o.id)}" ${G.busy || G.view ? 'disabled' : ''} aria-pressed="${sel}">
         <span class="mv-ic">${icon(o.icon || CATEGORY_ICON[o.category] || 'dot')}</span>
         <span class="mv-body"><span class="mv-name">${esc(o.name)}</span><span class="mv-cost">${esc(o.cost)}</span><span class="mv-line">${esc(o.summary)}</span></span>
         ${o.isNew ? '<span class="badge new">new</span>' : ''}
@@ -274,6 +360,7 @@ function optionCard(o) {
 }
 function renderDecision() {
   const { scn, s } = G;
+  renderPredict();
   const list = $('#optList');
   if (isOver(scn, s)) {
     $('#decTitle').textContent = 'The game is over';
@@ -292,12 +379,60 @@ function renderDecision() {
   $('#decContext').innerHTML = `${esc(dec.context)}${esc(gone)}`;
   list.innerHTML = dec.options.map(optionCard).join('');
   $$('[data-opt]', list).forEach((b) => b.addEventListener('click', () => choose(b.dataset.opt)));
+  list.classList.toggle('locked', !!G.view);
+  if (G.view) {
+    $('#selInfo').innerHTML = `Viewing ${esc(roundLabel(scn, G.view))}: the cards are locked. <button type="button" class="linkbtn" data-now>Back to now</button>`;
+    $('#commitBtn').disabled = true;
+    return;
+  }
   const err = G.selection ? validateChoice(scn, s, G.selection) : 'Pick one card';
   $('#selInfo').textContent = G.selection ? (err || optionById(scn, G.selection).name) : 'Pick one card to decide';
   $('#commitBtn').disabled = !!err || G.busy;
 }
+// ------------------------------------------------------------------ predict before the reveal (calibration)
+// Optional: before the agents act, the team calls who will cost them most and which meter takes the biggest hit,
+// with a confidence. The calls are scored after the reveal and summed up at the end (hit rate, Brier score).
+const CONF = [50, 70, 90];
+function renderPredict() {
+  const box = $('#predict');
+  if (!box) return;
+  const { scn, s } = G;
+  if (isOver(scn, s) || G.view) { box.innerHTML = ''; return; }
+  const p = G.pred || (G.pred = { agent: '', meter: '', conf: 70, open: true });
+  const off = G.busy ? 'disabled' : '';
+  box.innerHTML = `<details class="predict" ${p.open ? 'open' : ''}><summary>Call it first <span class="muted small">(optional)</span> ${infoBtn({ title: 'Call it before the reveal', what: 'Write down what you expect before the agents act. After the reveal you see whether you were right, and the board summary scores your calls (hit rate and Brier score).', lines: ['In a leadership team, everyone calls it alone first and the spread is shown before anyone talks: it counters anchoring and groupthink, and shows whose mental model differs.'] }, 'About calling it first')}</summary>
+    <div class="pr-grid">
+      <label>Who will cost you most this round?<select id="prAgent" ${off}><option value="">No call</option>${scn.agents.map((a) => `<option value="${esc(a.id)}" ${p.agent === a.id ? 'selected' : ''}>${esc(agentLabel(a))}</option>`).join('')}</select></label>
+      <label>Which meter takes the biggest hit?<select id="prMeter" ${off}><option value="">No call</option>${scn.meters.map((m) => `<option value="${esc(m.id)}" ${p.meter === m.id ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select></label>
+      <fieldset class="pr-conf"><legend>How sure are you?</legend>${CONF.map((c) => `<label><input type="radio" name="prConf" value="${c}" ${p.conf === c ? 'checked' : ''} ${off}> ${c}%</label>`).join('')}</fieldset>
+    </div></details>`;
+  const d = box.querySelector('details');
+  d.addEventListener('toggle', () => { p.open = d.open; });
+  $('#prAgent').onchange = (e) => { p.agent = e.target.value; };
+  $('#prMeter').onchange = (e) => { p.meter = e.target.value; };
+  box.querySelectorAll('input[name="prConf"]').forEach((r) => r.addEventListener('change', () => { p.conf = Number(r.value); }));
+}
+// Score this round's call against what happened: the most damaging agent action and the meter that fell most for you.
+function scoreCall(record) {
+  const p = G.pred;
+  if (!p || (!p.agent && !p.meter)) return null;
+  const worstAct = record.actions.filter((a) => a.impact < 0).sort((a, b) => a.impact - b.impact)[0];
+  const worstMeter = record.situation.moved.filter((m) => m.impact < 0).sort((a, b) => a.impact - b.impact)[0];
+  const call = { conf: p.conf, agent: p.agent || null, meter: p.meter || null, actualAgent: worstAct?.agent || null, actualMeter: worstMeter?.id || null };
+  call.hitAgent = call.agent ? call.agent === call.actualAgent : null;
+  call.hitMeter = call.meter ? call.meter === call.actualMeter : null;
+  G.pred = { agent: '', meter: '', conf: p.conf, open: p.open };
+  return call;
+}
+function callHtml(scn, c) {
+  if (!c) return '';
+  const name = (id, kind) => (id ? (kind === 'agent' ? agentLabel(agentOf(scn, id)) : meterOf(scn, id).name) : 'nothing');
+  const part = (label, mine, actual, hit, kind) => (mine ? `<li class="${hit ? 'hit' : 'miss'}">${hit ? icon('check', 'tiny') : icon('close', 'tiny')} ${label}: you said <b>${esc(name(mine, kind))}</b>${hit ? '' : `, it was <b>${esc(name(actual, kind))}</b>`}</li>` : '');
+  return `<div class="callres"><div class="b-title">Your call (${c.conf}% sure)</div><ul>${part('Costliest agent', c.agent, c.actualAgent, c.hitAgent, 'agent')}${part('Biggest hit', c.meter, c.actualMeter, c.hitMeter, 'meter')}</ul></div>`;
+}
+
 function choose(id) {
-  if (G.busy) return;
+  if (G.busy || G.view) return;
   G.selection = G.selection === id ? null : id;
   renderDecision();
 }
@@ -340,9 +475,11 @@ async function fetchAgent(context) {
 export async function commit() {
   const { scn, s } = G;
   const optionId = G.selection;
-  if (G.busy || !optionId || validateChoice(scn, s, optionId)) return null;
+  if (G.busy || G.view || !optionId || validateChoice(scn, s, optionId)) return null;
   G.busy = true;
   renderDecision();
+  renderTurns();
+  markTimeline();
   $('#alerts').innerHTML = '';
   $('#domino').className = 'domino muted';
   $('#domino').textContent = 'The agents are acting…';
@@ -367,6 +504,7 @@ export async function commit() {
 
   const raws = {};
   let aiFailed = false;
+  $('#table').classList.add('spotlight'); // one agent at a time: the others are dimmed while it decides
   for (const agent of scn.agents) {
     thinking(agent.id);
     let raw = null;
@@ -383,13 +521,15 @@ export async function commit() {
     await sleep(STEP_MS);
   }
 
+  $('#table').classList.remove('spotlight');
   // World update: deterministic code applies the effects; world rules (e.g. finance tightening) follow.
   $('#reactSub').textContent = `${roundLabel(scn, roundNo)}: world update`;
   const { state, record } = finishRound(scn, begun);
+  record.call = scoreCall(record);
   for (const f of record.worldRules) { toast(`${f.label}: ${f.text}`); await sleep(STEP_MS * 0.6); }
   snap(record.afterAgents.meters);
   for (const a of scn.agents) setMood(a.id, record.agentScores[a.id].after, record.agentScores[a.id].before);
-  for (const al of record.alerts) { $('#alerts').appendChild(alertNode(al)); await sleep(250); }
+  for (const al of record.alerts.filter((x) => x.kind !== 'already')) { $('#alerts').appendChild(alertNode(al)); await sleep(250); } // pre-game breaches are in the briefing
   await sleep(300);
 
   G.s = state;
@@ -403,9 +543,10 @@ export async function commit() {
   renderEvent(record);
   for (const al of record.eventAlerts) $('#alerts').appendChild(alertNode(al));
   addTimeline(record);
-  renderTurns();
   $('#reactSub').textContent = `${roundLabel(scn, roundNo)}: done`;
   G.busy = false;
+  renderTurns();
+  markTimeline();
   G.selection = null;
   const nb = $('#nextBtn');
   if (isOver(scn, state)) {
@@ -433,16 +574,20 @@ function renderSituation(record) {
   const sit = record.situation;
   const box = $('#situation');
   box.className = 'situation';
+  $('#sitTitle').textContent = 'What changed';
   const rows = sit.moved.map((m) => {
     const def = meterOf(scn, m.id);
     const good = m.impact > 0;
-    return `<li class="${good ? 'up' : 'down'}"><span class="dot ${m.band}"></span><b>${esc(def.name)}</b> ${good ? 'rose' : 'fell'} ${esc(withUnit(m.from, def))} → ${esc(withUnit(m.to, def))}</li>`;
+    const parts = m.parts ? PART_ORDER.filter((k) => m.parts[k] !== undefined && Math.round(Math.abs(m.parts[k]) * 10 ** (def.decimals ?? 0)) > 0).map((k) => `${SOURCE_LABEL[k]} ${signed(m.parts[k], def.decimals ?? 0)}`) : [];
+    return `<li class="${good ? 'up' : 'down'}"><span class="dot ${m.band}"></span><span><b>${esc(def.name)}</b> ${good ? 'rose' : 'fell'} ${esc(withUnit(m.from, def))} → ${esc(withUnit(m.to, def))}${parts.length ? `<span class="parts">${esc(parts.join(' · '))}</span>` : ''}</span></li>`;
   }).join('');
-  const because = sit.because.map((b) => `<li>${esc(agentLabel(agentOf(scn, b.agent) || { name: b.agent }))}: ${esc(b.text)}${b.meter ? ` → ${esc(meterShort(scn, b.meter))} ${esc(signed(b.delta, meterOf(scn, b.meter).decimals ?? 0))}` : ''}</li>`).join('');
-  const gone = record.decision.gone.length ? '' : '';
+  const because = sit.because.map((b) => {
+    const who = b.who || agentLabel(agentOf(scn, b.agent) || { name: b.agent }); // older saved records carry only "agent"
+    return `<li><span class="cause ${esc(b.cat || 'agent')}">${esc(who)}</span> ${esc(b.text)}${b.meter ? ` → ${esc(meterShort(scn, b.meter))} ${esc(signed(b.delta, meterOf(scn, b.meter).decimals ?? 0))}` : ''}</li>`;
+  }).join('');
   $('#sitSub').textContent = roundLabel(scn, record.round);
-  box.innerHTML = `${rows ? `<ul class="changes">${rows}</ul>` : '<p class="muted">The meters barely moved.</p>'}
-    ${because ? `<div class="because"><div class="b-title">Biggest causes ${infoBtn({ title: 'Biggest causes', what: 'The agent actions that cost you most this round, with the meter each one hit hardest.' })}</div><ul>${because}</ul></div>` : ''}${gone}`;
+  box.innerHTML = `${callHtml(scn, record.call)}${rows ? `<ul class="changes">${rows}</ul>` : '<p class="muted">The meters barely moved.</p>'}
+    ${because ? `<div class="because"><div class="b-title">Biggest causes ${infoBtn({ title: 'Biggest causes', what: 'What cost you most this round, whatever the source: your decision, news, an agent or a knock-on effect, with the meter each one hit hardest.', lines: ['Each meter above shows its change split by source, so a new quarter that resets a number is not read as the agents\' doing.'] })}</div><ul>${because}</ul></div>` : ''}`;
 }
 function resetEvent(text = '') {
   $('#event').className = text ? 'event muted' : 'event';
@@ -459,8 +604,14 @@ function renderEvent(record) {
       <div class="ev-line">${esc(e.summary || '')}</div>
       <div class="chips">${e.applied.map((ap) => applyChip(scn, ap)).join('')}</div></div>`).join('') : '';
   if (record.signals.length) {
-    $('#signals').innerHTML = `<div class="signals"><div class="sig-title">Tripwires on watched signals ${infoBtn({ title: 'Watched signals', what: 'Indicators the plan said to watch, with the level at which to revisit the decision. They are not scored.' })}</div>
-      ${record.signals.map((x) => { const d = signalOf(scn, x.signal); return `<div class="sig ${x.fired ? 'fired' : ''}"><span class="sig-name">${esc(d.name)}</span><span class="sig-val">${esc(withUnit(x.value, d))}</span><span class="sig-rule">revisit ${esc(thresholdText(scn, scn.assumptions.find((a) => a.id === x.assumption)))}</span><span class="status">${x.fired ? 'FIRED' : 'quiet'}</span></div>`; }).join('')}</div>`;
+    $('#signals').innerHTML = `<div class="signals"><div class="sig-title">Tripwires on watched signals ${infoBtn({ title: 'Watched signals', what: 'Indicators the plan said to watch, with the level at which to revisit the decision. They are not scored.', lines: ['The coloured chip is the instrument\'s own reading (holding, weakened, not holding). The last column is the plan\'s tripwire: it can stay quiet while its own instrument already says "not holding".'] })}</div>
+      ${record.signals.map((x) => {
+    const d = signalOf(scn, x.signal);
+    const a = scn.assumptions.find((y) => y.id === x.assumption);
+    const gap = x.band === 'not holding' && !x.fired;
+    const bandChip = x.band ? `<span class="band ${x.band.replace(' ', '-')}" title="${esc(d.bands?.text || '')}">${esc(x.band)}</span>` : '<span></span>';
+    return `<div class="sig ${x.fired ? 'fired' : ''} ${gap ? 'gap' : ''}"><span class="sig-name">${esc(d.name)}</span><span class="sig-val">${esc(withUnit(x.value, d))}</span>${bandChip}<span class="sig-rule">revisit ${esc(thresholdText(scn, a))}</span><span class="status">${x.fired ? 'FIRED' : 'quiet'}</span>${gap ? `<span class="sig-gap">Its own instrument says not holding, but the tripwire waits for ${esc(thresholdText(scn, a))}.</span>` : ''}</div>`;
+  }).join('')}</div>`;
   } else $('#signals').innerHTML = '';
 }
 function addTimeline(record) {
@@ -468,10 +619,134 @@ function addTimeline(record) {
   const li = document.createElement('li');
   const alerts = [...record.alerts, ...record.eventAlerts].filter((a) => a.kind !== 'already');
   const hot = record.actions.filter((a) => a.impact < 0).sort((a, b) => a.impact - b.impact)[0];
-  li.innerHTML = `<span class="tl-turn">${esc(roundLabel(scn, record.round))}</span>
+  li.innerHTML = `<button type="button" class="tl-row" data-view-round="${record.round}" aria-pressed="false" title="Look back at ${esc(roundLabel(scn, record.round))}">
+    <span class="tl-turn">${esc(roundLabel(scn, record.round))}</span>
     <span class="tl-moves">${esc(record.option.name)}</span>
-    <span class="tl-meta">${hot ? `<span class="tl-hit">${esc(agentLabel(agentOf(scn, hot.agent)))}: ${esc(hot.chain)}</span>` : ''}${alerts.length ? `<span class="tl-alert">${icon('alert')} ${alerts.length} tripwire${alerts.length > 1 ? 's' : ''}</span>` : ''}${record.events.map((e) => `<span class="tl-event">${icon('news')} ${esc(e.name)}</span>`).join('')}</span>`;
+    <span class="tl-meta">${hot ? `<span class="tl-hit">${esc(agentLabel(agentOf(scn, hot.agent)))}: ${esc(hot.chain)}</span>` : ''}${alerts.length ? `<span class="tl-alert">${icon('alert')} ${alerts.length} tripwire${alerts.length > 1 ? 's' : ''}</span>` : ''}${record.events.map((e) => `<span class="tl-event">${icon('news')} ${esc(e.name)}</span>`).join('')}</span></button>`;
   $('#timeline').appendChild(li);
 }
+function markTimeline() {
+  for (const b of $$('#timeline [data-view-round]')) {
+    b.setAttribute('aria-pressed', String(Number(b.dataset.viewRound) === G.view));
+    b.disabled = G.busy;
+  }
+}
+
+// ------------------------------------------------------------------ history: look back at a played quarter
+// Everything shown comes from the round's saved record; nothing is recomputed. While viewing, the
+// decision cards are locked. "Now" is the board as it stood after the last played round.
+function renderRecordView(record, now = false) {
+  const { scn } = G;
+  resetBubbles();
+  for (const a of record.actions) showAction(a);
+  for (const a of scn.agents) setMood(a.id, record.agentScores[a.id].after, record.agentScores[a.id].before);
+  $('#alerts').innerHTML = '';
+  for (const al of [...record.alerts, ...record.eventAlerts].filter((x) => x.kind !== 'already')) $('#alerts').appendChild(alertNode(al));
+  renderDomino(record);
+  renderSituation(record);
+  renderEvent(record);
+  $('#reactSub').textContent = now ? `${roundLabel(scn, record.round)}: done` : `${roundLabel(scn, record.round)}: you chose “${record.option.name}”`;
+}
+function viewRound(r) {
+  if (!G || G.busy) return;
+  const record = G.s.history.find((h) => h.round === r);
+  if (!record) return;
+  G.view = r;
+  renderRecordView(record);
+  snap(record.metersEnd);
+  const label = roundLabel(G.scn, r);
+  setMeterDeltas(record.metersStart, record.metersEnd, shortRound(label));
+  setMetersTag(`End of ${label}`, shortRound(label));
+  renderTurns();
+  markTimeline();
+  renderDecision();
+}
+function backToNow() {
+  if (!G || !G.view) return false;
+  G.view = null;
+  if (G.lastRecord) renderRecordView(G.lastRecord, true);
+  snap(G.s.meters);
+  setMeterDeltas(null);
+  setMetersTag(null);
+  renderTurns();
+  markTimeline();
+  renderDecision();
+  return true;
+}
+// Esc from main.js: leave the history view (true if there was one to leave).
+export function exitHistory() {
+  if (!backToNow()) return false;
+  ($('#turns .turnpill[data-now]') || $('#turns .turnpill'))?.focus();
+  return true;
+}
+
+// ------------------------------------------------------------------ ask an agent
+// One question to one agent, answered in character from that agent's own context (its private facts, the state and
+// what it could observe in earlier quarters). Live AI answers are cached by the server, so a demo replays them offline.
+const ASK_SUGGESTIONS = ['What would make you change course?', 'What do you expect us to do next quarter, and how would you answer?', 'What do you know that we do not?'];
+async function fetchAnswer(agent, question) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 70000);
+  try {
+    const r = await fetch('api/ask', { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: ctrl.signal,
+      body: JSON.stringify({ scenario: G.scn.id, question, context: agentContext(G.scn, G.s, agent) }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || `server returned ${r.status}`);
+    return j.answer;
+  } finally { clearTimeout(timer); }
+}
+function openAsk(agentId) {
+  const agent = agentOf(G.scn, agentId);
+  const cached = () => G.cache?.asks || {};
+  const live = !!CTX.aiAvailable;
+  $('#modalBox').innerHTML = `<h2 id="modalTitle">Ask ${esc(agentLabel(agent))}</h2>
+    <p class="muted small">${esc(agent.objective)} The answer comes in character, from this agent's own facts and what it has seen so far. ${live ? 'Live AI.' : 'Live AI is off here: saved answers replay; new questions need <code>python3 game/server.py</code> with Claude Code logged in.'}</p>
+    <div class="ask-suggest">${ASK_SUGGESTIONS.map((q) => `<button type="button" class="ghost small" data-q="${esc(q)}">${esc(q)}${cached()[`${agentId}::${q}`] ? ' ✓' : ''}</button>`).join('')}</div>
+    <form class="ask-form"><input id="askInput" type="text" maxlength="300" placeholder="Type a question for ${esc(agentLabel(agent))}" aria-label="Your question"><button type="submit" class="primary">Ask</button></form>
+    <div id="askLog" class="ask-log" aria-live="polite"></div>
+    <button type="button" class="modal-close" aria-label="Close">${icon('close')}</button>`;
+  $('#modal').classList.remove('hidden');
+  const close = () => $('#modal').classList.add('hidden');
+  $('#modalBox').querySelector('.modal-close').onclick = close;
+  $('#modal').onclick = (e) => { if (e.target.id === 'modal') close(); };
+  const ask = async (question) => {
+    const q = question.trim();
+    if (!q) return;
+    const log = $('#askLog');
+    const item = document.createElement('div');
+    item.className = 'ask-item';
+    item.innerHTML = `<div class="ask-q">${esc(q)}</div><div class="ask-a muted">${icon('gear', 'spin')} Thinking in its own interest…</div>`;
+    log.prepend(item);
+    const saved = cached()[`${agentId}::${q}`];
+    let answer = saved || null;
+    let note = saved ? 'Saved answer' : '';
+    if (!answer && live) {
+      try { answer = await fetchAnswer(agent, q); note = 'Live AI'; G.cache = G.cache || {}; G.cache.asks = { ...(G.cache.asks || {}), [`${agentId}::${q}`]: answer }; } catch (err) { note = `Live AI unavailable (${err.message})`; }
+    }
+    item.querySelector('.ask-a').className = `ask-a${answer ? '' : ' muted'}`;
+    item.querySelector('.ask-a').innerHTML = answer ? `“${esc(answer)}”<span class="ask-src">${esc(note)}</span>` : esc(note || 'No saved answer for this question. Start the local server with Claude Code logged in to ask new questions.');
+  };
+  $('#modalBox').querySelectorAll('[data-q]').forEach((b) => b.addEventListener('click', () => ask(b.dataset.q)));
+  $('#modalBox').querySelector('.ask-form').addEventListener('submit', (e) => { e.preventDefault(); const inp = $('#askInput'); ask(inp.value); inp.value = ''; });
+  $('#askInput').focus();
+}
+
+document.addEventListener('click', (e) => {
+  if (!G || G.busy) return;
+  const askB = e.target.closest('[data-ask]');
+  if (askB) { openAsk(askB.dataset.ask); return; }
+  const fromTurns = !!e.target.closest('#turns');
+  if (e.target.closest('[data-now]')) {
+    if (!backToNow()) return;
+    (fromTurns ? ($('#turns .turnpill[data-now]') || $('#turns .turnpill')) : $('#optList [data-opt]'))?.focus();
+    return;
+  }
+  const q = e.target.closest('[data-view-round]');
+  if (!q || q.disabled) return;
+  const r = Number(q.dataset.viewRound);
+  if (G.view === r) backToNow(); else viewRound(r);
+  // The pills are redrawn: keep keyboard focus on the quarter that was pressed.
+  if (fromTurns) $(`#turns [data-view-round="${r}"]`)?.focus();
+});
 
 window.addEventListener('resize', () => { if (G) drawArrows(); });

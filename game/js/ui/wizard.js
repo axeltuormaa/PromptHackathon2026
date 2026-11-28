@@ -125,7 +125,7 @@ function careRows(i, a) {
       <button type="button" class="iconbtn danger" data-act="del-care" data-i="${i}" data-j="${j}" aria-label="Remove">${icon('trash')}</button>
       ${errFor(`agents.${i}.cares.${j}.weight`)}</div>`;
   }).join('');
-  return `<div class="cares">${rows || '<p class="hint">Nothing yet: the mood will stay at 50.</p>'}<button type="button" class="ghost small" data-act="add-care" data-i="${i}">${icon('plus')} Add a meter it cares about</button></div>`;
+  return `<div class="cares">${rows || '<p class="hint">Nothing yet: their position will stay at 50.</p>'}<button type="button" class="ghost small" data-act="add-care" data-i="${i}">${icon('plus')} Add a meter it cares about</button></div>`;
 }
 function leverRows(i, a) {
   const ms = liveMeters();
@@ -147,7 +147,7 @@ function step4() {
           ${field('What it can see (one line each)', `agents.${i}.notes`, { wide: true, rows: 2, help: 'Private information only this agent knows. In live AI mode it is the only company knowledge the agent gets, plus the state and the actions before it.' })}
           ${field('Fact ids it can use (comma-separated)', `agents.${i}.factIds`, { wide: true, help: 'Optional: ids from the facts you import in the last step.', ph: 'e.g. churn_2026, rival_price_gap' })}
         </div>
-        <h4 class="wz-mini">Cares about ${infoBtn({ title: 'Cares about', what: 'Weighted meters. The mood meter on the table is 100 × the weighted average of how good each meter is for this agent. Rivals want your win rate down; your own people want morale up.' })}</h4>
+        <h4 class="wz-mini">Cares about ${infoBtn({ title: 'Cares about', what: 'Weighted meters. The position bar on the table is 100 × the weighted average of how good each meter is for this agent. Rivals want your win rate down; your own people want morale up.' })}</h4>
         ${careRows(i, a)}
         <h4 class="wz-mini">Levers ${infoBtn({ title: 'Levers', what: 'What the agent can do. Each lever moves its meters by at most 2.5× the effect shown (that is the limit enforced in code, also for live AI).' })}</h4>
         ${leverRows(i, a)}

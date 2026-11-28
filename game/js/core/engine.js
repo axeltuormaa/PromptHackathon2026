@@ -222,9 +222,25 @@ function checkAlerts(scn, w, from, phase) {
   return alerts;
 }
 
+// Tripwires already breached before the first decision (shown in the opening briefing, not as round-1 consequences).
+export function breachedAtStart(scn) {
+  const s = createGame(scn);
+  return (scn.assumptions || []).filter((a) => breached(a, valueOf(s, a))).map((a) => ({ assumption: a.id, value: valueOf(s, a) }));
+}
+
+// An instrument's own reading of its value, when the signal carries bands (holding / weakened / not holding).
+// "below" bands are strict (below 6 = not holding); "above" bands include the line (70 or more = not holding).
+export function bandStatus(def, v) {
+  const b = def?.bands;
+  if (!b || v === null || v === undefined) return null;
+  const past = (x) => (b.worsens === 'below' ? v < x : v >= x);
+  return past(b.notHolding) ? 'not holding' : past(b.weakened) ? 'weakened' : 'holding';
+}
+
 export function signalStatus(scn, w) {
   return (scn.assumptions || []).filter((a) => a.signal).map((a) => ({
     assumption: a.id, signal: a.signal, value: w.signals[a.signal], threshold: a.threshold, direction: a.direction, fired: breached(a, w.signals[a.signal]),
+    band: bandStatus(signalOf(scn, a.signal), w.signals[a.signal]),
   }));
 }
 
@@ -242,18 +258,48 @@ function buildChain(scn, option, actions, worldFired) {
   return nodes;
 }
 
-function describeChanges(scn, w, startMeters, actions, worldFired) {
-  const moved = scn.meters.map((m) => {
+// Every change in a round has one source: the player's decision, an earlier decision still paying or costing (delayed or
+// ongoing effects), news (events), an agent's action, or a knock-on (world rule). Each meter's change is split by source,
+// so a quarterly reset by news is not read as the agents' doing, and the domino chain shows only what the agents and
+// knock-ons did. The deltas are the applied ones (after clamping), so the parts add up to the meter's change.
+export const SOURCE_LABEL = { decision: 'your decision', earlier: 'earlier decisions', news: 'news', agent: 'agents', knockon: 'knock-on' };
+function roundSources(scn, begun, actions, worldFired, endEvents) {
+  const out = [{ cat: 'decision', who: 'Your decision', text: begun.option.name, applied: begun.decisionApplied }];
+  const earlier = new Map();
+  for (const ap of begun.carried) {
+    if (!earlier.has(ap.sourceId)) earlier.set(ap.sourceId, { cat: 'earlier', who: 'Earlier decision', text: optionById(scn, ap.sourceId)?.name || ap.sourceId, applied: [] });
+    earlier.get(ap.sourceId).applied.push(ap);
+  }
+  out.push(...earlier.values());
+  for (const e of [...begun.startEvents, ...endEvents]) out.push({ cat: 'news', who: 'News', text: e.name, applied: e.applied });
+  for (const a of actions) out.push({ cat: 'agent', who: agentOf(scn, a.agent)?.short || agentOf(scn, a.agent)?.name || a.agent, agent: a.agent, text: a.headline, applied: a.applied || [] });
+  for (const f of worldFired) out.push({ cat: 'knockon', who: 'Knock-on', text: f.label, applied: f.applied || [] });
+  for (const src of out) {
+    src.applied = src.applied.filter((ap) => ap.kind === 'meter');
+    src.impact = src.applied.reduce((x, ap) => x + impactOfDelta(meterOf(scn, ap.id), ap.delta), 0);
+  }
+  return out;
+}
+
+function describeChanges(scn, w, startMeters, sources) {
+  const all = scn.meters.map((m) => {
     const from = startMeters[m.id];
     const to = w.meters[m.id];
-    return { id: m.id, from, to, delta: to - from, impact: impactOfDelta(m, to - from), band: band(m, to), bandFrom: band(m, from) };
-  }).filter((x) => Math.abs(x.impact) >= 0.01).sort((a, b) => Math.abs(b.impact) - Math.abs(a.impact));
-  // Because: the most damaging agent actions, with the meter each hit hardest.
-  const because = [...actions, ...worldFired].filter((a) => a.impact < 0).sort((a, b) => a.impact - b.impact).slice(0, 2).map((a) => {
-    const top = [...(a.effects || [])].sort((x, y) => Math.abs(impactOfDelta(meterOf(scn, y.meter), y.delta)) - Math.abs(impactOfDelta(meterOf(scn, x.meter), x.delta)))[0];
-    return { agent: a.agent || a.id, text: a.headline || a.label, meter: top ? top.meter : null, delta: top ? top.delta : 0 };
+    const parts = {};
+    for (const src of sources) for (const ap of src.applied) if (ap.id === m.id) parts[src.cat] = (parts[src.cat] || 0) + ap.delta;
+    for (const k of Object.keys(parts)) if (Math.abs(parts[k]) < 1e-9) delete parts[k];
+    const chain = (parts.agent || 0) + (parts.knockon || 0);
+    return { id: m.id, from, to, delta: to - from, impact: impactOfDelta(m, to - from), band: band(m, to), bandFrom: band(m, from), parts, chain, chainImpact: impactOfDelta(m, chain) };
   });
-  return { moved, because };
+  const moved = all.filter((x) => Math.abs(x.impact) >= 0.01).sort((a, b) => Math.abs(b.impact) - Math.abs(a.impact));
+  // What the agents and knock-ons did to the meters (the end of the domino chain).
+  const chainMoved = all.filter((x) => Math.abs(x.chainImpact) >= 0.01).sort((a, b) => Math.abs(b.chainImpact) - Math.abs(a.chainImpact));
+  // Because: what cost the player most this round, whatever its source, with the meter each hit hardest.
+  const because = sources.filter((src) => src.impact < -0.001).sort((a, b) => a.impact - b.impact).slice(0, 3).map((src) => {
+    const top = [...src.applied].sort((x, y) => Math.abs(impactOfDelta(meterOf(scn, y.id), y.delta)) - Math.abs(impactOfDelta(meterOf(scn, x.id), x.delta)))[0];
+    return { cat: src.cat, who: src.who, agent: src.agent || null, text: src.text, meter: top ? top.id : null, delta: top ? top.delta : 0 };
+  });
+  return { moved, chainMoved, because };
 }
 
 // ------------------------------------------------------------------ phase 3: world update
@@ -293,7 +339,7 @@ export function finishRound(scn, begun) {
   const agentScores = {};
   for (const ag of scn.agents) agentScores[ag.id] = { before: agentScore(scn, ag, w.turnStart.meters), after: agentScore(scn, ag, w.meters), start: w.startAgentScores[ag.id] };
   const chain = buildChain(scn, option, actions, worldFired);
-  const situation = describeChanges(scn, w, w.turnStart.meters, actions, worldFired);
+  const situation = describeChanges(scn, w, w.turnStart.meters, roundSources(scn, begun, actions, worldFired, endEvents));
 
   const record = {
     round: r, optionId: option.id, option: { id: option.id, name: option.name, category: option.category, summary: option.summary, icon: option.icon },

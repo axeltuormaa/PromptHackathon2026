@@ -4,7 +4,7 @@
 import { normalizeScenario } from '../js/core/validate.js';
 import { createGame, playRound, beginRound, actFor, finishRound, currentDecision, validateChoice, score, simulatePath, isOver } from '../js/core/engine.js';
 import { normalizeAction, agentContext, AGENT_IDS } from '../js/core/agents.js';
-import { buildSummary, searchPaths } from '../js/core/summary.js';
+import { buildSummary, searchPaths, inWorld, calibration } from '../js/core/summary.js';
 import { buildScenarioFromDraft, newDraft } from '../js/wizard/model.js';
 
 const rd = typeof readFile === 'function' ? readFile : read;
@@ -77,12 +77,32 @@ check(strong.sc.total >= prop.sc.total + 12, `strengthened SEA path should score
 check(!strong.s.history[1].actions.some((a) => a.agent === 'sales' && a.kind === 'discount'), 'a rewritten plan stops the discount spiral');
 play(vireon, 'US spearhead then Brno fix', ['budget_us', 'brno_fix', 'ren_discount']);
 
+// The December review is the regular window for pay: the strengthened proposal is a round-1 card, and a mid-year
+// rewrite costs a quarter of friction.
+const dec = play(vireon, 'SEA with pay rewritten in December, then Brno fixed', ['budget_sea_pay', 'brno_fix', 'hold']);
+check(dec.records[0].metersEnd.alignment >= 60, 'pay rewritten in December: alignment is not red after round 1');
+check(act(dec.records[0], 'sales').lever === 'chase_market' && dec.records[0].actions.find((a) => a.agent === 'sales').effects.some((e) => e.meter === 'sea' && e.delta > 0), 'with pay rewritten, sales go all in on SEA');
+check(dec.sc.total >= prop.sc.total + 12, `the December package scores clearly better than the proposal (${dec.sc.total} vs ${prop.sc.total})`);
+check(strong.records[1].decisionApplied.some((ap) => ap.id === 'alignment' && ap.set) && strong.records[2].carried.some((ap) => ap.id === 'alignment' && ap.delta > 0), 'a mid-year rewrite: friction now, settled next quarter');
+
+// Attribution: each meter's change is split by source and the parts add up; news is not read as the agents' doing.
+for (const r of [...prop.records, ...strong.records]) {
+  for (const m of r.situation.moved) {
+    const sum = Object.values(m.parts).reduce((a, b) => a + b, 0);
+    check(Math.abs(sum - m.delta) < 1e-6, `${m.id} in round ${r.round}: parts add up to the change`);
+  }
+}
+const ren3 = prop.records[2].situation.moved.find((m) => m.id === 'renewals');
+check(ren3 && ren3.parts.news > 0 && ren3.parts.agent < 0, 'Q3 renewals: the new quarter base is news, the lapses are agents');
+check(!prop.records[0].situation.chainMoved.some((m) => m.id === 'alignment'), 'the decision itself moving alignment is not a chain result');
+check(prop.records[0].situation.because.some((b) => b.cat === 'decision') && prop.records[0].situation.because.some((b) => b.cat === 'news'), 'biggest causes include the decision and the news');
+
 // option menus depend on what the agents did
 const s0 = createGame(vireon);
 const d1 = currentDecision(vireon, s0);
 const afterR1 = playRound(vireon, s0, 'budget_sea').state;
 const d2 = currentDecision(vireon, afterR1);
-check(d1.options.length === 3 && d2.options.length >= 2 && d2.options.length <= 4, 'two to four option cards per round');
+check(d1.options.length === 4 && d2.options.length >= 2 && d2.options.length <= 4, 'two to four option cards per round');
 check(d2.options.some((o) => o.id === 'brno_fix' && o.isNew) && d2.options.some((o) => o.id === 'us_surcharge'), 'round 2 offers the Brno fix (because operations delayed shipments) and the tariff response');
 check(!d2.options.some((o) => o.id === 'brno_fix' && !o.isNew) && d1.options.every((o) => o.id.startsWith('budget_')), 'round 1 cards are the budget decision');
 const afterUS = playRound(vireon, s0, 'budget_us').state;
@@ -100,6 +120,34 @@ check(sum.other.score.total > sum.you.score.total, 'the simulated alternative be
 check(sum.chain && sum.chain.links >= 1 && sum.chain.nodes.length >= 4, 'summary names a chain reaction that hurt');
 check(sum.winner.top && sum.winner.top.gain > 0, 'summary names the agent that gained most');
 check(sum.surprises.length === 3 && sum.signals.length >= 6 && sum.decisions.length >= 4 && sum.divergence, 'summary has surprises, signals, decision points, divergence');
+
+// Compare and strengthen, the two worlds, the tripwire audit and the euro view.
+const cmp = sum.compare;
+out(`   compare: ${cmp.rows.map((r) => `${r.id} ${r.cells.map((c) => `${c.world} ${c.worst.score}-${c.best.score}`).join(' / ')}`).join(' · ')}`);
+check(cmp.rows.length === 4 && cmp.worlds.length === 2, 'every opening is compared in both worlds');
+check(cmp.noRegret.some((x) => x.id === 'brno_fix'), 'the Brno fix is a no-regret move');
+check(cmp.flips, 'the top opening changes without the tariff deal');
+check(cmp.rows.find((r) => r.id === 'budget_sea').asWritten.score === prop.sc.total, 'the proposal row shows the proposal as written');
+const noDeal = simulatePath(inWorld(vireon, vireon.worlds[1]), vireon.proposedPath);
+check(!noDeal.flags.deal && noDeal.signals.duty === 15, 'in the no-deal world the deal is never announced');
+const duty = sum.audit.signals.find((x) => x.id === 'duty-tripwire');
+check(duty && duty.tone === 'bad' && !duty.fired && duty.band === 'not holding', 'audit: the duty tripwire never fires although its own instrument says not holding');
+check(sum.audit.stale.some((x) => x.name === 'Brno capacity'), 'audit: the Brno record said Armed while the data was below the line');
+check(sum.before.length === 3 && sum.before[0].kind === 'strengthen', 'three things before you commit');
+check(sum.gap.length > 0 && Math.abs(sum.gap.reduce((a, g) => a + g.points, 0) - (sum.other.score.total - sum.you.score.total)) <= 3, 'score gap parts roughly add up to the difference');
+check(sum.euros.some((e) => e.id === 'margin') && sum.euros.every((e) => Number.isFinite(e.eur)), 'euro view has finite run-rates');
+
+// Live AI memory: earlier quarters are in the context; outside agents do not see the company's internal moves.
+const memState = playRound(vireon, playRound(vireon, createGame(vireon), 'budget_sea').state, 'us_surcharge').state;
+const ctxOut = agentContext(vireon, memState, vireon.agents.find((a) => a.id === 'competitors'));
+const ctxIn = agentContext(vireon, memState, vireon.agents.find((a) => a.id === 'operations'));
+check(ctxOut.previousRounds.length === 2 && ctxOut.previousRounds[0].playerDecision === 'SEA spearhead (EUR 6M)', 'agents remember the earlier quarters');
+check(!ctxOut.previousRounds.some((r) => r.actions.some((a) => ['employees', 'sales', 'operations'].includes(a.agent))) && !('knockOns' in ctxOut.previousRounds[0]), 'outside agents do not see internal moves');
+check(ctxIn.previousRounds.some((r) => r.actions.some((a) => a.agent === 'sales')), 'inside agents see the internal moves');
+
+// Calibration of the calls made before each reveal.
+const cal = calibration({ history: [{ round: 1, call: { conf: 90, hitAgent: false, hitMeter: true } }, { round: 2, call: { conf: 90, hitAgent: false, hitMeter: null } }] });
+check(cal.n === 3 && cal.hits === 1 && Math.abs(cal.brier - (0.01 + 0.81 + 0.81) / 3) < 1e-9 && cal.over, 'calibration: hit rate, Brier score and overconfidence');
 
 // determinism
 check(JSON.stringify(simulatePath(vireon, vireon.proposedPath).meters) === JSON.stringify(prop.s.meters), 'rule-based play is deterministic');

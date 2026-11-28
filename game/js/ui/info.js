@@ -19,7 +19,7 @@ export function setFactLookup(fn) { factLookup = fn; }
 export function infoBtn(content, label) {
   const id = 'i' + ++seq;
   REG.set(id, content);
-  return `<button type="button" class="info" data-info="${id}" aria-label="${esc(label || `More about ${content.title || 'this'}`)}" aria-haspopup="dialog" aria-expanded="false">ⓘ</button>`;
+  return `<button type="button" class="info" data-info="${id}" aria-label="${esc(label || `More about ${content.title || 'this'}`)}" aria-haspopup="dialog" aria-expanded="false">i</button>`;
 }
 
 function render(c) {

@@ -81,6 +81,21 @@
         "source": { "type": "string" }, "note": { "type": "string" }, "group": { "type": "string" } } }
     },
     "scoring": { "type": "object", "properties": { "weights": { "type": "object", "additionalProperties": { "type": "number", "minimum": 0 } } } },
+    "kpis": {
+      "type": "array", "description": "Optional company-level numbers shown above the table. value = base + sum of per x (meter now - meter at start); kind ordersOnTime counts orders that still ship on time at the current hours.",
+      "items": {
+        "type": "object", "required": ["id", "name"],
+        "properties": {
+          "id": { "type": "string" }, "name": { "type": "string" }, "icon": { "type": "string" }, "unit": { "type": "string" },
+          "decimals": { "type": "integer", "minimum": 0 }, "higherIsBetter": { "type": "boolean" }, "signed": { "type": "boolean" },
+          "base": { "type": "number" }, "explanation": { "type": "string" }, "facts": { "type": "array", "items": { "type": "string" } },
+          "kind": { "enum": ["linear", "ordersOnTime"] }, "meter": { "type": "string" }, "total": { "type": "integer" },
+          "hoursNeeded": { "type": "number" }, "weeks": { "type": "number" },
+          "orders": { "type": "array", "items": { "type": "object", "properties": { "hours": { "type": "number" }, "value": { "type": "number" } } } },
+          "terms": { "type": "array", "items": { "type": "object", "required": ["meter", "per"], "properties": { "meter": { "type": "string" }, "per": { "type": "number" }, "label": { "type": "string" } } } }
+        }
+      }
+    },
     "initialFlags": { "$ref": "#/$defs/flags" },
     "proposedPath": { "type": "array", "items": { "type": "string" }, "description": "One option id per round for 'Play as proposed'." },
     "insights": {
@@ -100,7 +115,7 @@
     "meter": {
       "type": "object", "required": ["id", "name", "start", "min", "max"],
       "properties": {
-        "id": { "$ref": "#/$defs/id" }, "name": { "type": "string" }, "icon": { "type": "string" },
+        "id": { "$ref": "#/$defs/id" }, "name": { "type": "string" }, "short": { "type": "string", "description": "Short label for the compact meter row; the full name shows on hover and in the info popover." }, "icon": { "type": "string" },
         "role": { "enum": ["customer", "market", "finance", "cash", "operations", "people", "growth"], "description": "Lets the generic agent behaviour find the meter an agent cares about." },
         "unit": { "type": "string" }, "decimals": { "type": "integer" },
         "start": { "type": "number" }, "min": { "type": "number" }, "max": { "type": "number" },

@@ -6,6 +6,7 @@ import { createGame, playRound, beginRound, actFor, finishRound, currentDecision
 import { normalizeAction, agentContext, AGENT_IDS } from '../js/core/agents.js';
 import { buildSummary, searchPaths } from '../js/core/summary.js';
 import { buildScenarioFromDraft, newDraft } from '../js/wizard/model.js';
+import { kpiValues } from '../js/core/kpis.js';
 
 const rd = typeof readFile === 'function' ? readFile : read;
 const out = print;
@@ -100,6 +101,14 @@ check(sum.other.score.total > sum.you.score.total, 'the simulated alternative be
 check(sum.chain && sum.chain.links >= 1 && sum.chain.nodes.length >= 4, 'summary names a chain reaction that hurt');
 check(sum.winner.top && sum.winner.top.gain > 0, 'summary names the agent that gained most');
 check(sum.surprises.length === 3 && sum.signals.length >= 6 && sum.decisions.length >= 4 && sum.divergence, 'summary has surprises, signals, decision points, divergence');
+
+// company KPIs: start from the case facts, move with the meters
+const k0 = Object.fromEntries(kpiValues(vireon, createGame(vireon).meters).map((k) => [k.def.id, k]));
+const kp = Object.fromEntries(kpiValues(vireon, prop.s.meters).map((k) => [k.def.id, k]));
+out(`kpis start: ${Object.values(k0).map((k) => `${k.def.id} ${k.value}`).join(' · ')}`);
+out(`kpis proposed: ${Object.values(kp).map((k) => `${k.def.id} ${k.value} (${k.delta})`).join(' · ')}`);
+check(k0.revenue.value === 526.7 && k0.revenue.delta === 0 && k0.people.value === 2120 && k0.ontime.value <= 11, 'KPIs start from the case facts with no change');
+check(kp.revenue.delta !== 0 && kp.profit.delta !== 0 && kp.ontime.value < k0.ontime.value, 'KPIs move with the meters on the proposed path (revenue, profit, orders on time)');
 
 // determinism
 check(JSON.stringify(simulatePath(vireon, vireon.proposedPath).meters) === JSON.stringify(prop.s.meters), 'rule-based play is deterministic');

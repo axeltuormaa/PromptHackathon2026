@@ -20,6 +20,7 @@
     </div>
     <div class="playbar" id="playbar" role="toolbar" aria-label="Simulation controls">
       <div class="pb-group">
+        <button id="undoBtn" class="pb-btn pb-undo" type="button" disabled aria-label="Undo the last move" title="Nothing to undo yet"></button>
         <button id="commitBtn" class="pb-btn pb-play" type="button" disabled aria-label="Play: run this round" title="Play: run the round with the selected card"></button>
         <button id="pauseBtn" class="pb-btn" type="button" aria-pressed="false" aria-label="Pause" title="Pause the agents"></button>
         <button id="stepBtn" class="pb-btn" type="button" disabled aria-label="Step" title="Step: reveal one agent at a time"></button>
@@ -57,7 +58,7 @@
         </section>
       </aside>
       <div class="stage">
-        <div class="meters" id="meters"></div>
+        <div class="kpis" id="kpis" aria-label="Company"></div>
         <div class="stage-body">
           <section class="panel tablepanel" aria-label="The six agents">
             <div class="panelhead"><h2>The table <span id="tableInfo"></span></h2><span class="sub" id="reactSub">Pick a card and press Play to see how the six agents respond.</span></div>
@@ -66,6 +67,7 @@
               <div class="seatgroup inside"><div class="sg-label">Inside the company</div><div class="seats" id="seatsIn"></div></div>
               <svg id="arrows" class="arrows" aria-hidden="true"></svg>
             </div>
+            <div class="meters" id="meters" aria-label="Operating meters"></div>
           </section>
           <section class="panel situationpanel" aria-label="What changed">
             <div class="panelhead"><h2>What changed</h2><span class="sub" id="sitSub"></span></div>
@@ -77,6 +79,7 @@
             <button id="nextBtn" class="primary hidden" type="button">Next</button>
           </section>
         </div>
+        <div class="chat" id="chat" aria-label="AI advisor"></div>
       </div>
     </section>
 

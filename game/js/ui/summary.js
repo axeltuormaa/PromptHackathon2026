@@ -6,6 +6,7 @@ import { $, esc, withUnit, num, signed } from './dom.js';
 import { icon, AGENT_ICON } from './icons.js';
 import { infoBtn } from './info.js';
 import { chainHtml } from './domino.js';
+import { kpiValues } from '../core/kpis.js';
 
 export function renderSummary(scn, state, path, { onAgain, onBack, mode }) {
   const root = $('#screen-summary');
@@ -77,6 +78,22 @@ function pathSection(scn, d) {
       <td class="num muted-cell"><span class="dot ${band(m, b)}"></span>${esc(withUnit(b, m))}</td>
       <td class="num ${cmpClass(good)}">${diff ? esc(signed(diff, dec)) : '<span class="muted">same</span>'}</td></tr>`;
   }).join('');
+  const ka = kpiValues(scn, you.state.meters);
+  const kb = kpiValues(scn, oth.state.meters);
+  const kfmt = (kv) => {
+    const k = kv.def;
+    if (k.kind === 'ordersOnTime') return `${kv.value} of ${k.total}`;
+    const n = num(Math.abs(kv.value), k.decimals ?? 0);
+    const sign = kv.value < 0 ? '−' : k.signed && kv.value > 0 ? '+' : '';
+    return k.unit === 'EUR M' ? `${sign}EUR ${n}M` : `${sign}${n}${k.unit ? ` ${k.unit}` : ''}`;
+  };
+  const kpiRows = ka.map((a, i) => {
+    const b = kb[i];
+    const dec = a.def.decimals ?? 0;
+    const diff = Math.round((a.value - b.value) * 10 ** dec) / 10 ** dec;
+    const good = a.def.higherIsBetter === false ? -diff : diff;
+    return `<tr class="kpi-row"><th>${icon(a.def.icon || 'gauge', 'tiny')} ${esc(a.def.name)}</th><td class="num">${esc(kfmt(a))}</td><td class="num muted-cell">${esc(kfmt(b))}</td><td class="num ${cmpClass(good)}">${diff ? esc(signed(diff, dec)) : '<span class="muted">same</span>'}</td></tr>`;
+  }).join('');
   const scoreDiff = you.score.total - oth.score.total;
   const moves = scn.decision.roundLabels.map((l, t) => {
     const mine = optionById(scn, you.path[t])?.name || 'No decision';
@@ -91,7 +108,7 @@ function pathSection(scn, d) {
   return section(`Your path vs ${esc(oth.label.toLowerCase())}`, lead, `
     <div class="moves"><div class="mv-head"><span></span><span>You chose</span><span>${esc(oth.label)}</span></div><ol class="mv-list">${moves}</ol></div>
     <table class="cmp"><thead><tr><th>End result</th><th class="num">Your path</th><th class="num">Alternative</th><th class="num">You vs alternative</th></tr></thead>
-      <tbody><tr class="score-row"><th>Score</th><td class="num">${you.score.total}</td><td class="num muted-cell">${oth.score.total}</td><td class="num ${cmpClass(scoreDiff)}">${scoreDiff ? signed(scoreDiff) : '<span class="muted">same</span>'}</td></tr>${rows}</tbody></table>`);
+      <tbody><tr class="score-row"><th>Score</th><td class="num">${you.score.total}</td><td class="num muted-cell">${oth.score.total}</td><td class="num ${cmpClass(scoreDiff)}">${scoreDiff ? signed(scoreDiff) : '<span class="muted">same</span>'}</td></tr>${kpiRows ? `${kpiRows}<tr class="group-row"><th colspan="4">Operating meters</th></tr>` : ''}${rows}</tbody></table>`);
 }
 
 // ------------------------------------------------------------------ chain reaction

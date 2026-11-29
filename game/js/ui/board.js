@@ -4,8 +4,9 @@ import {
   createGame, currentDecision, beginRound, actFor, finishRound, validateChoice, band, meterOf, signalOf, agentOf, roundLabel, isOver, optionById,
 } from '../core/engine.js';
 import { agentContext, categoryOf } from '../core/agents.js';
-import { thresholdText } from '../core/summary.js';
-import { $, $$, esc, sleep, withUnit, signed, toast } from './dom.js';
+import { thresholdText, valueText } from '../core/summary.js';
+import { kpiValues, kpiLines } from '../core/kpis.js';
+import { $, $$, esc, sleep, withUnit, signed, num, toast } from './dom.js';
 import { icon, AGENT_ICON, CATEGORY_ICON } from './icons.js';
 import { infoBtn } from './info.js';
 import { chainHtml, outcomeNodes } from './domino.js';
@@ -16,19 +17,11 @@ let CTX = null;   // app context: { mode, aiAvailable, cache, onFinish(state, pa
 
 export function startGame(scn, ctx) {
   CTX = ctx;
-  G = { scn, s: createGame(scn), selection: null, busy: false, paused: false, step: false, path: [], shown: {}, quick: ctx.quickPath || null, links: [], moods: {}, cache: ctx.cache || null, lastRecord: null };
+  G = { scn, s: createGame(scn), selection: null, busy: false, paused: false, step: false, path: [], shown: {}, quick: ctx.quickPath || null, links: [], moods: {}, cache: ctx.cache || null, lastRecord: null, undo: [], records: [] };
   G.shown = { ...G.s.meters };
   G.moods = { ...G.s.startAgentScores };
-  $('#alerts').innerHTML = '';
   $('#timeline').innerHTML = '';
-  $('#domino').className = 'domino muted';
-  $('#domino').textContent = 'The domino chain of the round appears here.';
-  $('#situation').className = 'situation muted';
-  $('#situation').textContent = 'After the agents act, a short summary of what changed appears here.';
-  $('#sitSub').textContent = '';
-  $('#reactSub').textContent = 'Pick a card and press Play to see how the six agents respond.';
-  resetEvent();
-  $('#nextBtn').classList.add('hidden');
+  emptyRoundView();
   $('#tableInfo').innerHTML = infoBtn({
     title: 'The six agents',
     what: 'After every decision six agents act in a fixed order, each in its own interest. They see the world as it is now plus what the agents before them just did, so effects compound. None of them helps you out of loyalty.',
@@ -40,6 +33,101 @@ export function startGame(scn, ctx) {
   renderDecision();
 }
 export function currentGame() { return G; }
+
+// ------------------------------------------------------------------ AI advisor context
+// A compact, plain-language snapshot of the game for the AI chat: the frame, the path so far with every agent's
+// reaction, where the numbers stand, the tripwires and the cards on the table now. Names match what the screen shows.
+export function chatContext() {
+  if (!G) return {};
+  const { scn, s } = G;
+  const mName = (id) => meterOf(scn, id)?.name || signalOf(scn, id)?.name || id;
+  const over = isOver(scn, s);
+  const kpis = kpiValues(scn, s.meters).map((kv) => ({ name: kv.def.name, value: kpiText(kv), changeSinceStart: kv.delta, unit: kv.def.unit || '' }));
+  const meters = scn.meters.map((m) => ({ name: m.name, value: withUnit(s.meters[m.id], m), start: withUnit(m.start, m), status: band(m, s.meters[m.id]) }));
+  const path = G.records.map((r) => ({
+    quarter: roundLabel(scn, r.round),
+    cardPlayed: r.option.name,
+    reactions: r.actions.map((a) => ({
+      agent: agentLabel(agentOf(scn, a.agent)), role: ROLE[a.agent] || a.agent, did: a.headline, said: a.quote, why: a.why,
+      reactingTo: a.reactsTo.map((t) => (t === 'player' ? 'the team' : agentLabel(agentOf(scn, t)))),
+      moved: a.effects.map((e) => `${mName(e.meter)} ${e.delta > 0 ? '+' : ''}${Math.round(e.delta * 100) / 100}`),
+    })),
+    knockOns: r.worldRules.map((w) => `${w.label}: ${w.text}`),
+    news: [...r.startEvents, ...r.events].map((e) => `${e.name}: ${e.summary || ''}`.trim()),
+  }));
+  const tripwires = scn.assumptions.map((a) => {
+    const def = a.meter ? meterOf(scn, a.meter) : signalOf(scn, a.signal);
+    const v = a.meter ? s.meters[a.meter] : s.signals[a.signal];
+    const fired = a.direction === 'above' ? v > a.threshold : v < a.threshold;
+    return { assumption: a.statement, revisitWhen: `${def?.name} ${thresholdText(scn, a)}`, now: valueText(def, v), tripped: fired, owner: a.owner || 'no owner' };
+  });
+  const dec = over ? null : currentDecision(scn, s);
+  const cards = dec ? dec.options.map((o) => ({
+    name: o.name, whatItDoes: o.summary, cost: o.cost, details: o.description,
+    moves: optionDirections(o).map((d) => `${d.name} ${d.arrow}`), likelyPushback: (o.pushback || []).map((id) => ROLE[id] || id), new: !!o.isNew,
+  })) : [];
+  return {
+    company: scn.company.name, situation: (scn.company.brief?.story || []).join(' '), question: scn.decision.question,
+    quarter: over ? 'game over' : roundLabel(scn, s.round), quartersTotal: scn.decision.rounds,
+    companyNumbers: kpis, operatingMeters: meters,
+    agentMoods: scn.agents.map((a) => ({ agent: agentLabel(a), role: ROLE[a.id], objective: a.objective, mood: G.moods[a.id] })),
+    pathSoFar: path, tripwires,
+    cardsOnTheTable: cards, selectedCard: G.selection ? optionById(scn, G.selection)?.name || null : null,
+    canUndo: G.undo.length > 0,
+  };
+}
+
+// The right-hand side before any round has been played.
+function emptyRoundView() {
+  $('#alerts').innerHTML = '';
+  $('#domino').className = 'domino muted';
+  $('#domino').textContent = 'The domino chain of the round appears here.';
+  $('#situation').className = 'situation muted';
+  $('#situation').textContent = 'After the agents act, a short summary of what changed appears here.';
+  $('#sitSub').textContent = '';
+  $('#reactSub').textContent = 'Pick a card and press Play to see how the six agents respond.';
+  resetEvent();
+  $('#nextBtn').classList.add('hidden');
+}
+
+// ------------------------------------------------------------------ undo: take back the last move
+// The engine never mutates a state (each round works on a clone), so the state before a move can be restored exactly.
+export function undoPressed() {
+  if (!G || G.busy || !G.undo.length) return;
+  const snap0 = G.undo.pop();
+  const undone = G.records.pop();
+  G.s = snap0.s;
+  G.path = snap0.path;
+  G.lastRecord = snap0.lastRecord;
+  G.selection = null;
+  G.paused = false;
+  G.step = false;
+  // Meters and moods as they stood before the move.
+  G.shown = { ...G.s.meters };
+  snap(G.s.meters);
+  const rec = G.lastRecord;
+  for (const a of G.scn.agents) {
+    if (rec) setMood(a.id, rec.agentScores[a.id].after, rec.agentScores[a.id].before);
+    else setMood(a.id, G.s.startAgentScores[a.id], null);
+  }
+  // The board shows the previous round again (or the empty table before the first move).
+  resetBubbles();
+  if (rec) {
+    for (const a of rec.actions) showAction(a);
+    $('#alerts').innerHTML = '';
+    for (const al of [...rec.alerts, ...rec.eventAlerts]) $('#alerts').appendChild(alertNode(al));
+    renderDomino(rec);
+    renderSituation(rec);
+    renderEvent(rec);
+    $('#reactSub').textContent = `${roundLabel(G.scn, rec.round)}: done`;
+    $('#nextBtn').classList.add('hidden');
+  } else emptyRoundView();
+  $('#timeline').innerHTML = '';
+  for (const r of G.records) addTimeline(r);
+  renderTurns();
+  renderDecision();
+  toast(`Took back “${undone ? undone.option.name : 'the last move'}”. ${roundLabel(G.scn, G.s.round)} is open again: pick a card and press Play.`);
+}
 
 // ------------------------------------------------------------------ play controls (editor-style Play / Pause / Step)
 // Play runs the round with the selected card. Pause freezes the round between agents; Step lets exactly one more agent act.
@@ -86,6 +174,12 @@ export function renderPlaybar() {
   pause.setAttribute('aria-pressed', String(G.paused));
   pause.disabled = over && !G.busy;
   $('#stepBtn').disabled = over || !(G.busy || ready);
+  const undo = $('#undoBtn');
+  if (undo) {
+    const last = G.records[G.records.length - 1];
+    undo.disabled = G.busy || !G.undo.length;
+    undo.title = last ? `Undo “${last.option.name}” and go back to ${roundLabel(scn, last.round)}` : 'Nothing to undo yet';
+  }
   $('.topbar').classList.toggle('playing', G.busy);
   const label = roundLabel(scn, s.round);
   const st = G.busy ? (G.paused ? 'Paused · press Step or Pause' : `Running ${roundLabel(scn, G.runningRound || s.round)}…`)
@@ -118,6 +212,37 @@ function renderTurns() {
   $('#turnSub').textContent = isOver(scn, s) ? 'Game over' : (scn.decision.roundNotes?.[t - 1] || roundLabel(scn, t));
 }
 
+// ------------------------------------------------------------------ company strip (revenue, profit, people, orders on time)
+function kpiText(kv) {
+  const k = kv.def;
+  if (k.kind === 'ordersOnTime') return `${kv.value} of ${k.total}`;
+  const n = num(Math.abs(kv.value), k.decimals ?? 0);
+  const sign = kv.value < 0 ? '−' : k.signed && kv.value > 0 ? '+' : '';
+  if (k.unit === 'EUR M') return `${sign}EUR ${n}M`;
+  return `${sign}${n}${k.unit ? ` ${k.unit}` : ''}`;
+}
+function kpiDelta(kv) {
+  const k = kv.def;
+  if (k.signed && !k.base) return '<span class="kp-d flat">vs plan</span>'; // the value already is the change
+  if (!kv.delta) return '<span class="kp-d flat">no change</span>';
+  const good = (kv.delta > 0) === (k.higherIsBetter !== false);
+  const n = num(Math.abs(kv.delta), k.decimals ?? 0);
+  const v = k.unit === 'EUR M' ? `EUR ${n}M` : k.kind === 'ordersOnTime' ? `${n} order${Math.abs(kv.delta) === 1 ? '' : 's'}` : n;
+  return `<span class="kp-d ${good ? 'good' : 'bad'}">${kv.delta > 0 ? '▲' : '▼'} ${v}</span>`;
+}
+function renderKpis() {
+  const wrap = $('#kpis');
+  if (!wrap) return;
+  const list = kpiValues(G.scn, G.shown);
+  if (!list.length) { wrap.innerHTML = ''; return; }
+  wrap.style.setProperty('--n', list.length);
+  wrap.innerHTML = list.map((kv) => `<div class="kpi" data-kpi="${esc(kv.def.id)}">
+      <span class="kp-ic">${icon(kv.def.icon || 'gauge')}</span>
+      <span class="kp-t"><span class="kp-name">${esc(kv.def.name)} ${infoBtn({ title: kv.def.name, what: kv.def.explanation, lines: [...kpiLines(G.scn, kv), 'An estimate from the operating meters below the table, not a forecast.'], facts: kv.def.facts }, `About ${kv.def.name}`)}</span>
+        <span class="kp-v">${esc(kpiText(kv))}</span>${kpiDelta(kv)}</span>
+    </div>`).join('');
+}
+
 function meterInfo(m) {
   const asm = G.scn.assumptions.filter((a) => a.meter === m.id);
   const lines = [];
@@ -136,12 +261,13 @@ function renderMeters(build = false) {
   if (build) {
     wrap.innerHTML = scn.meters.map((m) => `
       <div class="meter" data-id="${esc(m.id)}">
-        <div class="m-head">${icon(m.icon, 'm-ic')}<span class="m-name">${esc(m.name)}</span>${meterInfo(m)}</div>
+        <div class="m-head">${icon(m.icon, 'm-ic')}<span class="m-name" title="${esc(m.name)}">${esc(m.short || m.name)}</span>${meterInfo(m)}</div>
         <div class="m-val"><span data-val></span></div>
         <div class="bar"><div class="fill" data-fill></div>${m.amber !== undefined ? '<div class="tick amber" data-amber></div>' : ''}${m.red !== undefined ? '<div class="tick red" data-red></div>' : ''}</div>
       </div>`).join('');
   }
   for (const m of scn.meters) updateMeter(m.id, G.shown[m.id], false);
+  renderKpis();
 }
 const pos = (m, v) => Math.max(0, Math.min(100, ((v - m.min) / (m.max - m.min)) * 100));
 function updateMeter(id, v, pulse = true) {
@@ -174,7 +300,7 @@ function tween(node, m, to) {
   };
   requestAnimationFrame(step);
 }
-function snap(meters) { for (const k of Object.keys(meters)) { G.shown[k] = meters[k]; updateMeter(k, meters[k]); } }
+function snap(meters) { for (const k of Object.keys(meters)) { G.shown[k] = meters[k]; updateMeter(k, meters[k]); } renderKpis(); }
 function nudge(effects) {
   for (const e of effects) {
     const m = meterOf(G.scn, e.meter);
@@ -424,6 +550,7 @@ export async function commit() {
   const { scn, s } = G;
   const optionId = G.selection;
   if (G.busy || !optionId || validateChoice(scn, s, optionId)) return null;
+  G.undo.push({ s, path: [...G.path], lastRecord: G.lastRecord });
   G.busy = true;
   G.runningRound = s.round;
   renderDecision();
@@ -481,6 +608,7 @@ export async function commit() {
   G.s = state;
   G.path = path;
   G.lastRecord = record;
+  G.records.push(record);
   if (live && Object.keys(raws).length && CTX.onSave) CTX.onSave(key, raws);
   snap(state.meters);
   for (const a of scn.agents) setMood(a.id, record.agentScores[a.id].after, record.agentScores[a.id].before);

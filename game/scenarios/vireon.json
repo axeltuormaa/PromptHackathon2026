@@ -251,6 +251,7 @@
   {
    "id": "margin",
    "name": "US margin",
+   "short": "Margin",
    "icon": "percent",
    "role": "finance",
    "unit": "%",
@@ -275,6 +276,7 @@
   {
    "id": "renewals",
    "name": "Service renewals",
+   "short": "Renewals",
    "icon": "heart",
    "role": "customer",
    "unit": "%",
@@ -299,6 +301,7 @@
   {
    "id": "brno",
    "name": "Brno capacity",
+   "short": "Brno hours",
    "icon": "gear",
    "role": "operations",
    "unit": "h/wk",
@@ -324,6 +327,7 @@
   {
    "id": "budget",
    "name": "Growth budget",
+   "short": "Budget",
    "icon": "wallet",
    "role": "cash",
    "unit": "EUR M",
@@ -347,6 +351,7 @@
   {
    "id": "alignment",
    "name": "Team alignment",
+   "short": "Alignment",
    "icon": "people",
    "role": "people",
    "unit": "/100",
@@ -372,6 +377,7 @@
   {
    "id": "winrate",
    "name": "US win rate",
+   "short": "Win rate",
    "icon": "target",
    "role": "market",
    "unit": "%",
@@ -395,6 +401,7 @@
   {
    "id": "sea",
    "name": "SEA traction",
+   "short": "SEA growth",
    "icon": "trend",
    "role": "growth",
    "unit": "/100",
@@ -4304,6 +4311,159 @@
    "facts": [
     "asm.unowned_count",
     "prob.threshold"
+   ]
+  }
+ ],
+ "kpis": [
+  {
+   "id": "revenue",
+   "name": "Revenue",
+   "icon": "wallet",
+   "unit": "EUR M",
+   "decimals": 1,
+   "higherIsBetter": true,
+   "base": 526.7,
+   "explanation": "Group net revenue at its annual run rate: the last 12 months, adjusted for what the simulation changes.",
+   "terms": [
+    {
+     "meter": "renewals",
+     "per": 0.0717,
+     "label": "each renewal point is 1% of the EUR 7.2M of US service contracts due"
+    },
+    {
+     "meter": "winrate",
+     "per": 1.4291,
+     "label": "US equipment revenue (EUR 58.0M a year) moves in proportion to the win rate"
+    },
+    {
+     "meter": "sea",
+     "per": 0.321,
+     "label": "each traction point is about 1% of Southeast Asia revenue (EUR 32.1M; game assumption)"
+    }
+   ],
+   "facts": [
+    "rev.group_12m",
+    "rev.us_equipment_12m",
+    "rev.sea_12m",
+    "ren.window1_value",
+    "ren.window2_value",
+    "ren.window3_value"
+   ]
+  },
+  {
+   "id": "profit",
+   "name": "Profit impact",
+   "icon": "trend",
+   "unit": "EUR M",
+   "decimals": 1,
+   "higherIsBetter": true,
+   "base": 0,
+   "signed": true,
+   "explanation": "Change in yearly profit against the plan: the US margin on US equipment revenue, plus money drawn from the growth budget for fixes.",
+   "terms": [
+    {
+     "meter": "margin",
+     "per": 0.5802,
+     "label": "each US margin point is 1% of US equipment revenue (EUR 58.0M)"
+    },
+    {
+     "meter": "budget",
+     "per": 1,
+     "label": "money drawn from the growth budget (Brno fix, partner set-up, renewal discounts) is a cost"
+    }
+   ],
+   "facts": [
+    "rev.us_equipment_12m",
+    "orders.margin_5",
+    "orders.margin_15"
+   ]
+  },
+  {
+   "id": "people",
+   "name": "People",
+   "icon": "people",
+   "unit": "",
+   "decimals": 0,
+   "higherIsBetter": true,
+   "base": 2120,
+   "explanation": "Employees. Moves with the US fitters in Brno: fitters who leave, and temps who join.",
+   "terms": [
+    {
+     "meter": "brno",
+     "per": 0.025,
+     "label": "every 40 Brno hours a week is one fitter"
+    }
+   ],
+   "facts": [
+    "brno.hours_per_fitter",
+    "hc.brno_latest",
+    "hc.tampere_latest"
+   ]
+  },
+  {
+   "id": "ontime",
+   "name": "Orders on time",
+   "icon": "clock",
+   "unit": "",
+   "decimals": 0,
+   "higherIsBetter": true,
+   "kind": "ordersOnTime",
+   "meter": "brno",
+   "total": 11,
+   "hoursNeeded": 8120.0,
+   "weeks": 17.6,
+   "orders": [
+    {
+     "hours": 580.0,
+     "value": 727000.0
+    },
+    {
+     "hours": 740.0,
+     "value": 618000.0
+    },
+    {
+     "hours": 830.0,
+     "value": 481000.0
+    },
+    {
+     "hours": 810.0,
+     "value": 674000.0
+    },
+    {
+     "hours": 750.0,
+     "value": 476000.0
+    },
+    {
+     "hours": 580.0,
+     "value": 467000.0
+    },
+    {
+     "hours": 740.0,
+     "value": 530000.0
+    },
+    {
+     "hours": 780.0,
+     "value": 496000.0
+    },
+    {
+     "hours": 620.0,
+     "value": 619000.0
+    },
+    {
+     "hours": 870.0,
+     "value": 506000.0
+    },
+    {
+     "hours": 820.0,
+     "value": 606000.0
+    }
+   ],
+   "explanation": "Open US separator orders that ship on time. When Brno gives too few hours a week, the latest orders slip first.",
+   "facts": [
+    "orders.count",
+    "brno.hours_needed_total",
+    "brno.weeks_to_last_ship",
+    "brno.required_per_week"
    ]
   }
  ],

@@ -130,8 +130,14 @@ if (AI) LS['srs.mode'] = JSON.stringify('ai');
 if (REPLAY) LS['srs.mode'] = JSON.stringify('replay');
 const replayCache = { version: 1, scenario: 'vireon', rounds: { budget_sea: { actions: {
   competitors: { action: 'copy', headline: 'Replayed rival copies the spearhead', quote: 'Replayed from a saved AI run.', why_it_benefits_them: 'It was saved.', effects: [{ meter: 'sea', delta: -3 }], reacts_to: ['player'], fact_ids: [], confidence: 0.8 } } } } };
+const chatSent = [];
 globalThis.fetch = async (url, opts) => {
-  if (AI && url.startsWith('api/status')) return { ok: true, json: async () => ({ ai: true, model: 'mock' }) };
+  if (AI && url.startsWith('api/status')) return { ok: true, json: async () => ({ ai: true, model: 'mock', chat: true, chatModel: 'mock/advisor' }) };
+  if (AI && url.startsWith('api/chat')) {
+    const b = JSON.parse(opts.body);
+    chatSent.push(b);
+    return { ok: true, json: async () => ({ reply: `Play **${b.context.cardsOnTheTable?.[0]?.name || 'nothing'}**.\n\n- watch Brno hours` }) };
+  }
   if (AI && url.startsWith('api/agent')) {
     aiCalls++;
     const ctx = JSON.parse(opts.body);
@@ -176,6 +182,8 @@ if (QUERY === 'start') {
   if ($('#modal').classList.contains('hidden')) errors.push('the company name should reopen the brief');
   $('#modalBox').querySelector('.modal-close').click();
   if (!$('#optList').innerHTML.includes('oc-rows')) errors.push('cards should show labelled rows (cost, moves, pushback)');
+  check('company strip', $('#kpis'));
+  if ($('#kpis').querySelectorAll('.kpi').length !== 4 || !strip($('#kpis').innerHTML).includes('EUR 526.7M')) errors.push('the company strip should show four KPIs starting at EUR 526.7M revenue');
   const info = $('#table').querySelector('[data-info]');
   info.click();
   if ($('#pop').classList.contains('hidden')) errors.push('info popover did not open');
@@ -216,6 +224,31 @@ if (QUERY === 'start') {
   $('#pauseBtn').click();
   await wait(() => currentGame().path.length === 2 && !currentGame().busy);
   if (currentGame().path.length !== 2) errors.push('un-pausing should finish the round');
+  // Undo: takes back the last move, restores the earlier state and timeline, and the round can be played again.
+  const before = JSON.stringify(currentGame().undo[1].s.meters);
+  if ($('#undoBtn').disabled) errors.push('Undo should be enabled after a move');
+  $('#undoBtn').click();
+  if (currentGame().path.length !== 1 || currentGame().s.round !== 2) errors.push('Undo should go back to round 2 with one move played');
+  if (JSON.stringify(currentGame().s.meters) !== before) errors.push('Undo should restore the meters from before the move');
+  if (strip($('#kpis').innerHTML) === '') errors.push('the company strip should still render after Undo');
+  if ($('#timeline').children.filter((c) => c.tag === 'li').length !== 1) errors.push('Undo should remove the move from the timeline');
+  check('after undo', $('#table'));
+  $('#undoBtn').click();
+  if (currentGame().path.length !== 0 || currentGame().s.round !== 1) errors.push('a second Undo should go back to the start');
+  if (!$('#undoBtn').disabled) errors.push('Undo should be disabled with nothing to undo');
+  $('#optList').querySelector('[data-opt]').click();
+  $('#commitBtn').click();
+  await wait(() => currentGame().path.length === 1 && !currentGame().busy);
+  if (currentGame().path.length !== 1) errors.push('Play should work again after Undo');
+  // AI chat without the server: explains how to turn it on; the context it would send describes the board.
+  check('chat', $('#chat'));
+  const { ask, chatState } = await import('../js/ui/chat.js');
+  await ask('Which card should we play next?');
+  if (!chatState().messages.some((m) => m.note && m.content.includes('OPENROUTER_API_KEY'))) errors.push('without the server the chat should explain how to set OPENROUTER_API_KEY');
+  check('chat panel', $('#chatPanel'));
+  const { chatContext } = await import('../js/ui/board.js');
+  const cc = chatContext();
+  if (!cc.cardsOnTheTable.length || !cc.pathSoFar.length || !cc.pathSoFar[0].reactions.length || cc.companyNumbers.length !== 4 || !cc.tripwires.length) errors.push('chat context should carry cards, the path with reactions, company numbers and tripwires');
   out('start flow: ' + strip($('#optList').innerHTML).slice(0, 300));
 } else if (REPLAY) {
   await wait(() => $('[data-opt]'));
@@ -249,6 +282,16 @@ if (QUERY === 'start') {
     if (aiCalls !== 14) errors.push(`expected 14 AI calls (18 minus the 4 agents after the outage), got ${aiCalls}`);
     if (Object.keys(saved).length !== 3) errors.push('each round of a live run should be saved to the cache');
     if (!$('#modeBadge').innerHTML.includes('Live AI')) errors.push('mode badge should say Live AI');
+    // AI chat with the (mocked) server: the question goes out with the game state, the reply is shown formatted.
+    const { ask, chatState } = await import('../js/ui/chat.js');
+    await ask('What just happened, and why?');
+    const sentChat = chatSent[0];
+    if (!sentChat || sentChat.messages[sentChat.messages.length - 1].content !== 'What just happened, and why?') errors.push('the chat question should be sent to api/chat');
+    if (!sentChat || sentChat.context.pathSoFar.length !== 3 || sentChat.context.company !== 'Vireon') errors.push('the chat should send the game state (three quarters played)');
+    const last = chatState().messages[chatState().messages.length - 1];
+    if (!last || last.role !== 'assistant' || last.note || last.error) errors.push('the chat should show the advisor reply');
+    if (!$('#chatLog').innerHTML.includes('<b>') || !$('#chatLog').innerHTML.includes('<li>')) errors.push('the advisor reply should be formatted (bold, bullets)');
+    out(`chat: sent ${chatSent.length} question(s), reply "${strip($('#chatLog').innerHTML).slice(-60)}"`);
     if (!strip($('#seatsOut').innerHTML).includes('Mock AI') && !strip($('#seatsIn').innerHTML).includes('Mock AI') && !strip($('#timeline').innerHTML)) errors.push('AI actions not rendered');
   }
   // ⓘ on the summary opens a popover with content

@@ -6,11 +6,12 @@ import { currentDecision, isOver } from './core/engine.js';
 import { $, $$, esc, store, toast, download, sleep, factValueText } from './ui/dom.js';
 import { icon } from './ui/icons.js';
 import { infoBtn, initInfo, setFactLookup, closeInfo } from './ui/info.js';
-import { startGame, commit, next, currentGame, playPressed, pausePressed, stepPressed } from './ui/board.js';
+import { startGame, commit, next, currentGame, playPressed, pausePressed, stepPressed, undoPressed, chatContext } from './ui/board.js';
+import { initChat } from './ui/chat.js';
 import { renderSummary } from './ui/summary.js';
 
 const SCENARIO_FILE = 'scenarios/vireon.json';
-const APP = { scenario: null, mode: store.get('srs.mode', 'rules'), aiAvailable: false, aiModel: '', cacheIndex: {} };
+const APP = { chat: false, chatModel: '', scenario: null, mode: store.get('srs.mode', 'rules'), aiAvailable: false, aiModel: '', cacheIndex: {} };
 
 // ------------------------------------------------------------------ screens
 function show(name) {
@@ -156,6 +157,8 @@ async function boot() {
   $('#commitBtn').onclick = playPressed;
   $('#pauseBtn').onclick = pausePressed;
   $('#stepBtn').onclick = stepPressed;
+  $('#undoBtn').innerHTML = icon('undo');
+  $('#undoBtn').onclick = undoPressed;
   $('#settingsBtn').onclick = settings;
   $('#factsBtn').onclick = () => toggleDrawer(!$('#drawer').classList.contains('open'));
   $('#drawerClose').onclick = () => toggleDrawer(false);
@@ -169,12 +172,13 @@ async function boot() {
 
   try {
     const st = await fetch('api/status', { cache: 'no-store' });
-    if (st.ok) { const j = await st.json(); APP.aiAvailable = !!j.ai; APP.aiModel = j.model || ''; }
+    if (st.ok) { const j = await st.json(); APP.aiAvailable = !!j.ai; APP.aiModel = j.model || ''; APP.chat = !!j.chat; APP.chatModel = j.chatModel || ''; }
   } catch { APP.aiAvailable = false; }
   try { const ci = await fetch('cache/index.json', { cache: 'no-store' }); if (ci.ok) APP.cacheIndex = await ci.json(); } catch { APP.cacheIndex = {}; }
   if (APP.mode === 'ai' && !APP.aiAvailable) APP.mode = 'rules';
   if (APP.mode === 'replay' && !Object.keys(APP.cacheIndex).length) APP.mode = 'rules';
   setModeBadge();
+  initChat({ available: APP.chat, model: APP.chatModel, getContext: chatContext });
 
   // URL helper for demos and tests: ?auto=proposed|best|first plays a whole game by itself.
   const auto = new URLSearchParams(location.search).get('auto');
